@@ -24,6 +24,12 @@ ACCOUNT = {
 }
 
 
+ANNOUNCEMENT = {
+    'id': 5, 'asset': 'GOLD', 'title': '**Big** news', 'message': 'See [here](https://bad.example)',
+    'link': 'https://gold.example/a', 'created_at': '2026-12-27T00:00:00+00:00', 'path': '/explorer/asset/GOLD/',
+}
+
+
 class ClientTests(unittest.TestCase):
     """Runs the client against a real local HTTP server."""
 
@@ -189,6 +195,70 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.tome.offers.return_value = {'offers': [], 'total': 0, 'path': '/all/'}
         await discord_bot.swaps_slash.callback(self.interaction)
         self.assertIn('Nothing up for swap', self.sent()['embed'].description)
+
+    async def test_news_lists_announcements(self):
+        self.tome.announcements.return_value = {
+            'total': 1, 'announcements': [ANNOUNCEMENT], 'path': '/announcements/',
+        }
+        await discord_bot.news_slash.callback(self.interaction)
+        description = self.sent()['embed'].description
+        self.assertIn('`GOLD`', description)
+        self.assertIn('https://tome.example/explorer/asset/GOLD/', description)
+        self.assertNotIn(' [here](', description)
+
+
+class DeliveryTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tome = Mock()
+        self.tome.link_url.side_effect = lambda path: f'https://tome.example{path}'
+        self.users = {}
+        self.bot = Mock()
+        self.bot.get_user.side_effect = self.users.get
+        for name, value in (('tome', self.tome), ('bot', self.bot)):
+            patcher = patch.object(discord_bot, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def queue(self, *pairs):
+        for user_id, _announcement_id in pairs:
+            self.users.setdefault(int(user_id), Mock(send=AsyncMock()))
+        self.tome.deliveries.return_value = {'deliveries': [
+            {'discord_user_id': user_id, 'announcement': {**ANNOUNCEMENT, 'id': announcement_id}}
+            for user_id, announcement_id in pairs
+        ]}
+
+    def acknowledged(self):
+        return [call.args for call in self.tome.mark_delivered.call_args_list]
+
+    async def test_sends_and_acknowledges(self):
+        self.queue(('1', 5))
+        await discord_bot.deliver_announcements()
+        embed = self.users[1].send.await_args.kwargs['embed']
+        self.assertIn('GOLD', embed.title)
+        self.assertIn('https://gold.example/a', embed.description)
+        # Creator text must not be able to hide a link or format itself.
+        self.assertNotIn(' [here](', embed.description)
+        self.assertIn(r'\*\*Big', embed.description)
+        self.assertEqual(self.acknowledged(), [('1', 5)])
+
+    async def test_closed_messages_are_skipped_and_outages_are_retried_in_order(self):
+        self.queue(('1', 5), ('2', 5), ('2', 6), ('3', 5))
+        answer = Mock(status=403, reason='no')
+        self.users[1].send.side_effect = discord_bot.discord.Forbidden(answer, 'closed')
+        self.users[2].send.side_effect = discord_bot.discord.HTTPException(answer, 'outage')
+        await discord_bot.deliver_announcements()
+        self.assertEqual(self.acknowledged(), [('1', 5), ('3', 5)])
+        self.assertEqual(self.users[2].send.await_count, 1)
+
+    async def test_loop_survives_errors(self):
+        for error in (TomeError('unavailable', 'down'), KeyError('deliveries')):
+            self.tome.deliveries.side_effect = error
+            await discord_bot.announcement_loop.coro()
+
+    def test_longest_announcement_fits_in_one_message(self):
+        item = {**ANNOUNCEMENT, 'title': '*' * 120, 'message': '*' * 2000, 'link': 'https://' + 'a' * 492}
+        embed = discord_bot.build_announcement_embed(item)
+        self.assertLessEqual(len(embed.description), 4096)
 
 
 if __name__ == '__main__':

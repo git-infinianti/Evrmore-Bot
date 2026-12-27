@@ -151,6 +151,9 @@ The installer auto-detects your OS (Ubuntu/Debian, Arch, SteamOS) and:
 | `/tome` | See your DeFi Tome balance, assets, and open trades, and top up from your Discord wallet |
 | `/swaps` | See what is up for swap |
 | `/markets` | See markets and last prices |
+| `/news` | See news from the creators of what you own or follow |
+
+The bot also sends a direct message when an item someone follows on DeFi Tome has news. It checks every two minutes. People choose what to follow on the site.
 
 The bot can only read from DeFi Tome. Accepting a swap or spending from a DeFi Tome wallet always happens on the site.
 

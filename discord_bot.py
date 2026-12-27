@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 import aiohttp
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 from discord.ui import View, Modal, TextInput
 from requests import post
 from base58 import b58decode_check, b58encode_check, b58decode, b58encode
@@ -2155,6 +2155,75 @@ def build_tome_markets_embed(listing):
         lines.append(f'`{market["pair"]}` {price}. [Trade]({tome.link_url(market["path"])})')
     return tome_list_embed('📈 MARKETS', lines, listing['total'], more)
 
+def format_announcement(item, length):
+    """Creators write this text, so none of it may act as Discord formatting."""
+    message = item['message']
+    if len(message) > length:
+        message = message[:length].rstrip() + '…'
+    lines = [
+        f'**{discord.utils.escape_markdown(item["title"])}**',
+        discord.utils.escape_markdown(message),
+    ]
+    if item['link']:
+        lines.append(item['link'])
+    return '\n'.join(lines)
+
+def build_tome_news_embed(listing):
+    more = f'[See all on DeFi Tome]({tome.link_url(listing["path"])})'
+    if not listing['announcements']:
+        return embed_message('📣 NEWS', f'No news about anything you own or follow. {more}', PURPLE)
+    lines = []
+    for item in listing['announcements']:
+        posted = int(datetime.fromisoformat(item['created_at']).timestamp())
+        lines.append(
+            f'`{item["asset"]}` <t:{posted}:R>\n{format_announcement(item, 300)}\n'
+            f'[Open]({tome.link_url(item["path"])})'
+        )
+    return tome_list_embed('📣 NEWS', lines, listing['total'], more)
+
+def build_announcement_embed(item):
+    page = tome.link_url(item['path'])
+    embed = embed_message(
+        f'📣 {item["asset"]}',
+        f'{format_announcement(item, 1500)}\n\n[Read it on DeFi Tome]({page})',
+        GREEN,
+    )
+    embed.set_footer(text=(
+        'From whoever controls this item. Nobody checked what it says. '
+        'You follow it on DeFi Tome and can stop there.'
+    ))
+    return embed
+
+async def deliver_announcements():
+    """Send waiting announcements to the people who follow them on DeFi Tome."""
+    waiting = (await asyncio.to_thread(tome.deliveries))['deliveries']
+    postponed = set()
+    for delivery in waiting:
+        user_id, item = delivery['discord_user_id'], delivery['announcement']
+        # Keep the order: a person's next message waits until the failed one got through.
+        if user_id in postponed:
+            continue
+        try:
+            user = bot.get_user(int(user_id)) or await bot.fetch_user(int(user_id))
+            await user.send(embed=build_announcement_embed(item))
+        except (discord.Forbidden, discord.NotFound):
+            logger.info(f'{user_id} does not accept direct messages, skipping announcement {item["id"]}')
+        except (discord.HTTPException, aiohttp.ClientError) as exc:
+            logger.warning(f'Announcement {item["id"]} for {user_id} will be retried: {exc}')
+            postponed.add(user_id)
+            continue
+        await asyncio.to_thread(tome.mark_delivered, user_id, item['id'])
+
+@tasks.loop(minutes=2)
+async def announcement_loop():
+    try:
+        await deliver_announcements()
+    except TomeError as exc:
+        logger.warning(f'Could not deliver announcements ({exc.code}): {exc}')
+    except Exception:
+        # An error that escapes would end the loop until the next restart.
+        logger.exception('Delivering announcements failed')
+
 def tome_list_embed(title, lines, total, more):
     # Embed descriptions stop at 4096 characters; drop whole lines, not half links.
     shown = []
@@ -2235,6 +2304,12 @@ async def markets_slash(interaction: discord.Interaction):
     if listing is not None:
         await interaction.followup.send(embed=build_tome_markets_embed(listing), ephemeral=True)
 
+@bot.tree.command(name='news', description='See news from the creators of what you own on DeFi Tome')
+async def news_slash(interaction: discord.Interaction):
+    listing = await tome_request(interaction, tome.announcements, interaction.user.id)
+    if listing is not None:
+        await interaction.followup.send(embed=build_tome_news_embed(listing), ephemeral=True)
+
 @bot.tree.command(name='info', description='Learn about the bot')
 async def info_slash(interaction: discord.Interaction):
     msg = f"""
@@ -2256,6 +2331,7 @@ async def info_slash(interaction: discord.Interaction):
         `/tome` - See your DeFi Tome account and top it up
         `/swaps` - See what is up for swap on DeFi Tome
         `/markets` - See DeFi Tome markets
+        `/news` - See news from the creators of what you own
         
         *USE ME AT YOUR OWN RISK*
     """
@@ -2263,6 +2339,9 @@ async def info_slash(interaction: discord.Interaction):
 
 @bot.event
 async def on_ready():
+    # on_ready runs again after a reconnect.
+    if tome.enabled and not announcement_loop.is_running():
+        announcement_loop.start()
     # Global sync can take time to propagate. Also sync per-guild for immediate updates.
     await bot.tree.sync()
     for guild in bot.guilds:
