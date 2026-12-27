@@ -6,6 +6,7 @@ A Discord bot for the [Evrmore](https://evrmore.com) blockchain. It runs a custo
 
 ## Features
 
+- Companion to [DeFi Tome](https://github.com/git-infinianti/DeFi-Tome): see your account, swaps, and markets, and top up your wallet
 - Custodial $EVR and asset wallets per Discord user
 - Deposit addresses with QR codes
 - $EVR and asset withdrawals to external addresses
@@ -71,6 +72,7 @@ cp example-configuration.json configuration.json
 | `prefix` | Bot display name (e.g. `"Evrmore Bot"`) |
 | `user` | Evrmore RPC username |
 | `port` | Evrmore RPC port (default `8819`) |
+| `defitome-url` | Address of your DeFi Tome site; empty switches the companion commands off |
 | `log` | Log file path (e.g. `"evr.log"`) |
 | `tx-fee` | Transaction fee in $EVR (default `0.01`) |
 | `permissions-integer` | Discord permissions integer |
@@ -87,7 +89,15 @@ TOKEN=your_discord_bot_token
 PASSWORD=your_evrmore_rpc_password
 ```
 
-### 3. Run the installer
+### 3. Connect DeFi Tome (optional)
+
+1. Pick one random key and set it as `COMPANION_BOT_KEY` in DeFi Tome's `.env` and as `DEFITOME_BOT_KEY` in the bot's `.env`.
+2. Set `defitome-url` in `configuration.json` to the address people use to open DeFi Tome, for example `https://tome.example.com`. Use HTTPS unless both run on the same machine.
+3. Restart both. The bot asks DeFi Tome for the same network it runs on (`network` in `configuration.json`).
+
+Members then open **Settings > Discord Companion** on DeFi Tome, get a code, and run `/link` in Discord. If either value is missing, the DeFi Tome commands say the link is off and the rest of the bot works as usual.
+
+### 4. Run the installer
 
 ```bash
 chmod +x install.sh
@@ -131,6 +141,18 @@ The installer auto-detects your OS (Ubuntu/Debian, Arch, SteamOS) and:
 | `/withdraw [address] [amount]` | Send $EVR to an external address |
 | `/redeem [asset] [address] [amount]` | Send an asset to an external address |
 | `/transactions` | View your full transaction history |
+
+### DeFi Tome
+
+| Command | Description |
+|---|---|
+| `/link [code]` | Link your DeFi Tome account with a one-time code from the site |
+| `/unlink` | Disconnect your DeFi Tome account |
+| `/tome` | See your DeFi Tome balance, assets, and open trades, and top up from your Discord wallet |
+| `/swaps` | See what is up for swap |
+| `/markets` | See markets and last prices |
+
+The bot can only read from DeFi Tome. Accepting a swap or spending from a DeFi Tome wallet always happens on the site.
 
 ### Social
 
@@ -185,6 +207,7 @@ The installer auto-detects your OS (Ubuntu/Debian, Arch, SteamOS) and:
 
 ```
 discord_bot.py        — Main bot: commands, RPC calls, embed builders
+defitome.py           — Client for the DeFi Tome companion API
 configuration.json    — Runtime configuration (non-secret values)
 .env                  — Secrets: Discord TOKEN, RPC PASSWORD
 buy.db                — SQLite database for open buy orders (auto-created)

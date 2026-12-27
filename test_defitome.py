@@ -1,0 +1,195 @@
+import json
+import os
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest.mock import AsyncMock, Mock, patch
+
+os.environ.setdefault('TOKEN', 'test-token')
+os.environ.setdefault('PASSWORD', 'test-password')
+
+import discord_bot
+from defitome import TomeClient, TomeError
+
+ACCOUNT = {
+    'success': True,
+    'username': 'alice_x',
+    'network': 'testnet',
+    'wallet': {'address': 'mTomeAddress', 'evr_balance': '12.5', 'balance_updated_at': None},
+    'assets': [{'symbol': 'GOLD', 'quantity': '100'}],
+    'asset_count': 3,
+    'open_offers': 1,
+    'open_orders': 2,
+    'paths': {'portfolio': '/wallet/portfolio/', 'offers': '/offers/', 'orders': '/orders/'},
+}
+
+
+class ClientTests(unittest.TestCase):
+    """Runs the client against a real local HTTP server."""
+
+    def setUp(self):
+        test = self
+        test.seen = []
+        test.reply = (200, {'success': True})
+
+        class Handler(BaseHTTPRequestHandler):
+            def handle_request(self):
+                size = int(self.headers.get('Content-Length') or 0)
+                test.seen.append((self.command, self.path, self.headers, self.rfile.read(size)))
+                status, body = test.reply
+                payload = body if isinstance(body, bytes) else json.dumps(body).encode()
+                self.send_response(status)
+                if status == 302:
+                    self.send_header('Location', '/elsewhere')
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            do_GET = do_POST = handle_request
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.client = TomeClient(f'http://127.0.0.1:{server.server_port}/', 'the-key', 'testnet')
+
+    def test_requests_carry_key_network_and_body(self):
+        self.client.offers(42)
+        self.client.link('ABCD-2345', 42, 'alice')
+        method, path, headers, _body = self.seen[0]
+        self.assertEqual((method, path), (
+            'GET', '/api/v1/companion/offers/?network=testnet&discord_user_id=42',
+        ))
+        self.assertEqual(headers['X-Companion-Key'], 'the-key')
+        self.assertEqual(json.loads(self.seen[1][3]), {
+            'code': 'ABCD-2345', 'discord_user_id': '42', 'discord_username': 'alice',
+        })
+
+    def assert_error(self, code):
+        with self.assertRaises(TomeError) as caught:
+            self.client.account(42)
+        self.assertEqual(caught.exception.code, code)
+
+    def test_api_errors_keep_their_code(self):
+        self.reply = (404, {'success': False, 'code': 'not_linked', 'error': 'no'})
+        self.assert_error('not_linked')
+
+    def test_bad_answers_and_redirects_become_unavailable(self):
+        for reply in ((502, b'<html>'), (200, []), (302, b'')):
+            with self.subTest(reply=reply):
+                self.seen.clear()
+                self.reply = reply
+                self.assert_error('unavailable')
+                self.assertEqual(len(self.seen), 1)
+
+    def test_unreachable_site_and_missing_settings(self):
+        self.client.url = 'http://127.0.0.1:1'
+        self.assert_error('unavailable')
+        self.client = TomeClient('', 'the-key', 'testnet')
+        self.assert_error('not_configured')
+
+
+class CommandTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tome = Mock()
+        self.tome.link_url.side_effect = lambda path: f'https://tome.example{path}'
+        patcher = patch.object(discord_bot, 'tome', self.tome)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.interaction = Mock()
+        self.interaction.user.id = 42
+        self.interaction.user.name = 'alice'
+        self.interaction.response.is_done.return_value = False
+        self.interaction.response.defer = AsyncMock()
+        self.interaction.response.send_modal = AsyncMock()
+        self.interaction.response.send_message = AsyncMock()
+        self.interaction.followup.send = AsyncMock()
+
+    def sent(self):
+        self.interaction.followup.send.assert_awaited_once()
+        kwargs = self.interaction.followup.send.await_args.kwargs
+        self.assertTrue(kwargs['ephemeral'])
+        return kwargs
+
+    async def test_tome_shows_account_and_top_up_goes_to_the_tome_wallet(self):
+        self.tome.account.return_value = ACCOUNT
+        await discord_bot.tome_slash.callback(self.interaction)
+        sent = self.sent()
+        text = str(sent['embed'].to_dict())
+        for expected in ('12.5 EVR', '`GOLD` 100', 'and 2 more', 'https://tome.example/wallet/portfolio/'):
+            self.assertIn(expected, text)
+
+        await sent['view'].top_up.callback(self.interaction)
+        modal = self.interaction.response.send_modal.await_args.args[0]
+        modal.amount._value = '2'
+        wallet = Mock()
+        wallet.get_address.return_value = 'mBotAddress'
+        wallet.get_wif.return_value = 'wif'
+        self.interaction.followup.send.reset_mock()
+        with (
+            patch.object(discord_bot, 'HDWalletManager', return_value=wallet),
+            patch.object(discord_bot, 'create_and_send_evr', return_value={'txid': 'tx'}) as send,
+        ):
+            await modal.on_submit(self.interaction)
+        send.assert_called_once_with('mBotAddress', 'mTomeAddress', 2.0, ['wif'])
+        self.assertIn('DeFi Tome wallet', self.sent()['embed'].description)
+
+    async def test_top_up_is_refused_for_anyone_else(self):
+        view = discord_bot.TomeTopUpView(7, 'bob', 'mTomeAddress')
+        await view.top_up.callback(self.interaction)
+        self.interaction.response.send_modal.assert_not_awaited()
+
+    async def test_no_top_up_without_an_address(self):
+        self.tome.account.return_value = {**ACCOUNT, 'wallet': None}
+        await discord_bot.tome_slash.callback(self.interaction)
+        self.assertNotIn('view', self.sent())
+
+    async def test_link_names_the_account(self):
+        self.tome.link.return_value = {'username': 'alice_x'}
+        await discord_bot.link_slash.callback(self.interaction, 'ABCD-2345')
+        self.tome.link.assert_called_once_with('ABCD-2345', 42, 'alice')
+        self.assertIn(r'alice\_x', self.sent()['embed'].description)
+
+    async def test_errors_explain_what_to_do(self):
+        for code, expected in (
+            ('not_linked', 'https://tome.example/companion/'),
+            ('not_configured', 'bot owner'),
+            ('bad_key', 'not answering'),
+        ):
+            with self.subTest(code=code):
+                self.interaction.followup.send.reset_mock()
+                self.tome.account.side_effect = TomeError(code, 'internal detail')
+                await discord_bot.tome_slash.callback(self.interaction)
+                description = self.sent()['embed'].description
+                self.assertIn(expected, description)
+                self.assertNotIn('internal detail', description)
+
+    async def test_long_lists_stay_inside_the_discord_limit(self):
+        offer = {
+            'offer_token': 'A' * 200, 'offer_amount': '1', 'request_token': 'B' * 200,
+            'request_amount': '2', 'expires_at': '2027-01-01T00:00:00+00:00', 'path': '/x/',
+        }
+        self.tome.offers.return_value = {'offers': [offer] * 10, 'total': 40, 'path': '/all/'}
+        await discord_bot.swaps_slash.callback(self.interaction)
+        description = self.sent()['embed'].description
+        self.assertLessEqual(len(description), 4096)
+        self.assertIn('of 40.', description)
+        self.assertIn('https://tome.example/all/', description)
+
+    async def test_markets_and_empty_lists(self):
+        self.tome.markets.return_value = {'total': 1, 'path': '/m/', 'markets': [
+            {'pair': 'GOLD/EVR', 'quote_token': 'EVR', 'last_price': None, 'path': '/m/gold-evr/'},
+        ]}
+        await discord_bot.markets_slash.callback(self.interaction)
+        self.assertIn('no trades yet', self.sent()['embed'].description)
+        self.interaction.followup.send.reset_mock()
+        self.tome.offers.return_value = {'offers': [], 'total': 0, 'path': '/all/'}
+        await discord_bot.swaps_slash.callback(self.interaction)
+        self.assertIn('Nothing up for swap', self.sent()['embed'].description)
+
+
+if __name__ == '__main__':
+    unittest.main()

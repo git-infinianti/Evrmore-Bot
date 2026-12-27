@@ -1,6 +1,7 @@
 {
     "default-address": "YOUR_EVR_WALLET_ADDRESS",
     "prefix": "Evrmore Bot",
+    "defitome-url": "https://your-defi-tome-site.example",
     "user": "your-rpc-username",
     "port": 8819,
     "log": "evr.log",

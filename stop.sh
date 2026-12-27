@@ -1,7 +1,11 @@
 #!/bin/bash
 
 # Use home directory installation path for Steam OS compatibility
-BOT_DIR="${HOME}/.local/share/evrNFTBOT"
+# install.sh puts the bot in ~/.Evrmore-Bot; older installs used ~/.local/share/evrNFTBOT.
+BOT_DIR="${HOME}/.Evrmore-Bot"
+if [ ! -d "$BOT_DIR" ]; then
+    BOT_DIR="${HOME}/.local/share/evrNFTBOT"
+fi
 PID_FILE="$BOT_DIR/bot.pid"
 LOG_FILE="$BOT_DIR/bot.log"
 

@@ -23,6 +23,7 @@ from hdwallet.entropies import BIP39Entropy
 from hdwallet.mnemonics import BIP39Mnemonic
 from hdwallet.derivations import BIP44Derivation, CHANGES
 from collections import OrderedDict
+from defitome import TomeClient, TomeError
 
 # ============================================================================
 # CONFIGURATION & LOGGING
@@ -170,6 +171,13 @@ DEFAULT_RPC_URLS = {
 }
 RPC_URL = data.get('rpc-url', DEFAULT_RPC_URLS.get(NETWORK, DEFAULT_RPC_URLS['testnet']))
 rpc = PublicRpcClient(url=RPC_URL, timeout=30)
+
+# DeFi Tome companion API. Stays off until both the URL and the key are set.
+tome = TomeClient(
+    url=data.get('defitome-url', ''),
+    key=os.environ.get('DEFITOME_BOT_KEY', ''),
+    network=NETWORK,
+)
 
 # ============================================================================
 # HD WALLET MANAGEMENT
@@ -1461,6 +1469,10 @@ async def menu_slash(interaction: discord.Interaction):
                 logger.error(f'Transactions menu button error: {e}', exc_info=True)
                 msg = 'Could not load transaction history right now. Try again in a moment.'
                 await interaction.followup.send(embed=embed_message('⚠️ ERROR', msg, RED), ephemeral=True)
+
+        @discord.ui.button(label='DeFi Tome', emoji='📗', style=discord.ButtonStyle.success)
+        async def defi_tome(self, interaction: discord.Interaction, button: discord.ui.button):
+            await open_tome_panel(interaction)
     
     view = MenuView()
     intro = discord.Embed(
@@ -2041,6 +2053,188 @@ async def send_slash(interaction: discord.Interaction):
         except (discord.HTTPException, aiohttp.ClientError):
             pass
 
+# ============================================================================
+# DEFI TOME COMPANION
+# ============================================================================
+
+TOME_ERRORS = {
+    'not_configured': 'DeFi Tome is not hooked up to this bot yet. The bot owner has to switch it on.',
+    'invalid_code': 'That code is wrong or has expired. Grab a fresh one on DeFi Tome and try again.',
+    'already_linked': (
+        'Your Discord is already linked to a different DeFi Tome account. '
+        'Run `/unlink` first, then use a new code.'
+    ),
+}
+
+def tome_error_embed(error):
+    if error.code == 'not_linked':
+        msg = (
+            'Your DeFi Tome account is not linked yet.\n\n'
+            f'1. Open the [companion page]({tome.link_url("/companion/")}) and get a code.\n'
+            '2. Come back and run `/link` with it.'
+        )
+        return embed_message('🔗 LINK YOUR ACCOUNT', msg, PURPLE)
+    msg = TOME_ERRORS.get(error.code, 'DeFi Tome is not answering right now. Try again in a moment.')
+    return embed_message('⚠️ DEFI TOME', msg, RED)
+
+async def tome_request(interaction, method, *args):
+    """Call DeFi Tome off the event loop. Returns None once an error was shown."""
+    if not await acknowledge_interaction(interaction):
+        return None
+    try:
+        return await asyncio.to_thread(method, *args)
+    except TomeError as exc:
+        logger.warning(f'DeFi Tome request failed ({exc.code}): {exc}')
+        await interaction.followup.send(embed=tome_error_embed(exc), ephemeral=True)
+        return None
+
+def build_tome_account_embed(account):
+    network = account['network'].capitalize()
+    wallet = account['wallet']
+    embed = embed_message(
+        '📗 YOUR DEFI TOME',
+        f'Signed in as **{discord.utils.escape_markdown(account["username"])}** on {network}.',
+        GREEN,
+    )
+    if wallet:
+        balance = f'**{wallet["evr_balance"]} EVR**'
+        if wallet['balance_updated_at']:
+            updated = int(datetime.fromisoformat(wallet['balance_updated_at']).timestamp())
+            balance += f'\nChecked <t:{updated}:R>'
+        else:
+            balance += '\nNot checked yet. Open your portfolio to refresh it.'
+    else:
+        balance = 'No wallet yet. Open your portfolio to create one.'
+    embed.add_field(name='💰 Balance', value=balance, inline=False)
+
+    if account['assets']:
+        lines = [f'`{asset["symbol"]}` {asset["quantity"]}' for asset in account['assets']]
+        hidden = account['asset_count'] - len(lines)
+        if hidden > 0:
+            lines.append(f'and {hidden} more')
+        embed.add_field(name='🎒 Assets', value='\n'.join(lines)[:1024], inline=False)
+
+    paths = account['paths']
+    embed.add_field(
+        name='🤝 Open trades',
+        value=(
+            f'[Swap offers]({tome.link_url(paths["offers"])}): {account["open_offers"]}\n'
+            f'[Market orders]({tome.link_url(paths["orders"])}): {account["open_orders"]}\n'
+            f'[Open portfolio]({tome.link_url(paths["portfolio"])})'
+        ),
+        inline=False,
+    )
+    return embed
+
+def build_tome_offers_embed(listing):
+    offers = listing['offers']
+    more = f'[See all on DeFi Tome]({tome.link_url(listing["path"])})'
+    if not offers:
+        return embed_message('🤝 SWAPS', f'Nothing up for swap right now. {more}', PURPLE)
+    lines = []
+    for offer in offers:
+        expires = int(datetime.fromisoformat(offer['expires_at']).timestamp())
+        lines.append(
+            f'**{offer["offer_amount"]}** `{offer["offer_token"]}` for '
+            f'**{offer["request_amount"]}** `{offer["request_token"]}`\n'
+            f'Ends <t:{expires}:R>. [View swap]({tome.link_url(offer["path"])})'
+        )
+    return tome_list_embed('🤝 SWAPS', lines, listing['total'], more)
+
+def build_tome_markets_embed(listing):
+    markets = listing['markets']
+    more = f'[See all on DeFi Tome]({tome.link_url(listing["path"])})'
+    if not markets:
+        return embed_message('📈 MARKETS', f'No markets are open yet. {more}', PURPLE)
+    lines = []
+    for market in markets:
+        price = (
+            f'**{market["last_price"]}** `{market["quote_token"]}`'
+            if market['last_price'] else 'no trades yet'
+        )
+        lines.append(f'`{market["pair"]}` {price}. [Trade]({tome.link_url(market["path"])})')
+    return tome_list_embed('📈 MARKETS', lines, listing['total'], more)
+
+def tome_list_embed(title, lines, total, more):
+    # Embed descriptions stop at 4096 characters; drop whole lines, not half links.
+    shown = []
+    for line in lines:
+        if len('\n\n'.join([*shown, line])) > 3500:
+            break
+        shown.append(line)
+    if total > len(shown):
+        shown.append(f'Showing {len(shown)} of {total}.')
+    return embed_message(title, '\n\n'.join([*shown, more]), GREEN)
+
+class TomeTopUpView(View):
+    """Sends EVR from the Discord wallet to the owner's DeFi Tome wallet."""
+
+    def __init__(self, owner_id, username, address):
+        super().__init__(timeout=300)
+        self.owner_id = int(owner_id)
+        self.username = username
+        self.address = address
+
+    @discord.ui.button(label='Top up from Discord wallet', emoji='💸', style=discord.ButtonStyle.primary)
+    async def top_up(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.user.id != self.owner_id:
+            msg = 'This panel belongs to someone else.'
+            await interaction.response.send_message(embed=embed_message('🔒 ACCESS DENIED', msg, RED), ephemeral=True)
+            return
+        recipient = f'the DeFi Tome wallet of **{discord.utils.escape_markdown(self.username)}**'
+        await interaction.response.send_modal(
+            SendEvrToUserModal(self.owner_id, self.owner_id, recipient, self.address)
+        )
+
+async def open_tome_panel(interaction):
+    account = await tome_request(interaction, tome.account, interaction.user.id)
+    if account is None:
+        return
+    options = {}
+    if account['wallet'] and account['wallet']['address']:
+        options['view'] = TomeTopUpView(
+            interaction.user.id, account['username'], account['wallet']['address'],
+        )
+    await interaction.followup.send(embed=build_tome_account_embed(account), ephemeral=True, **options)
+
+@bot.tree.command(name='link', description='Link your DeFi Tome account with a code from the site')
+@app_commands.describe(code='The code from the Discord companion page on DeFi Tome')
+async def link_slash(interaction: discord.Interaction, code: app_commands.Range[str, 1, 32]):
+    user = interaction.user
+    result = await tome_request(interaction, tome.link, code, user.id, user.name)
+    if result is None:
+        return
+    logger.info(f'{user.id} linked a DeFi Tome account')
+    msg = (
+        f'You are now linked to **{discord.utils.escape_markdown(result["username"])}** on DeFi Tome.\n\n'
+        'Not your account? Someone gave you their code. Run `/unlink` right away.\n\n'
+        'Run `/tome` to see your account.'
+    )
+    await interaction.followup.send(embed=embed_message('🔗 LINKED', msg, GREEN), ephemeral=True)
+
+@bot.tree.command(name='unlink', description='Disconnect your DeFi Tome account')
+async def unlink_slash(interaction: discord.Interaction):
+    if await tome_request(interaction, tome.unlink, interaction.user.id) is None:
+        return
+    msg = 'Your DeFi Tome account is disconnected. Your wallets are untouched.'
+    await interaction.followup.send(embed=embed_message('🔗 UNLINKED', msg, GREEN), ephemeral=True)
+
+@bot.tree.command(name='tome', description='See your DeFi Tome account and top it up')
+async def tome_slash(interaction: discord.Interaction):
+    await open_tome_panel(interaction)
+
+@bot.tree.command(name='swaps', description='See what is up for swap on DeFi Tome')
+async def swaps_slash(interaction: discord.Interaction):
+    listing = await tome_request(interaction, tome.offers, interaction.user.id)
+    if listing is not None:
+        await interaction.followup.send(embed=build_tome_offers_embed(listing), ephemeral=True)
+
+@bot.tree.command(name='markets', description='See DeFi Tome markets and their last prices')
+async def markets_slash(interaction: discord.Interaction):
+    listing = await tome_request(interaction, tome.markets)
+    if listing is not None:
+        await interaction.followup.send(embed=build_tome_markets_embed(listing), ephemeral=True)
+
 @bot.tree.command(name='info', description='Learn about the bot')
 async def info_slash(interaction: discord.Interaction):
     msg = f"""
@@ -2057,6 +2251,11 @@ async def info_slash(interaction: discord.Interaction):
         `/backup` - Get your wallet backup phrase
         `/send` - Open the send menu (user picker or direct address mode)
         `/menu` - Open control panel (includes transaction history browser)
+        `/link` - Link your DeFi Tome account
+        `/unlink` - Disconnect it
+        `/tome` - See your DeFi Tome account and top it up
+        `/swaps` - See what is up for swap on DeFi Tome
+        `/markets` - See DeFi Tome markets
         
         *USE ME AT YOUR OWN RISK*
     """
