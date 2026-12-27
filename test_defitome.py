@@ -1,5 +1,6 @@
 import json
 import os
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -218,6 +219,84 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('`GOLD`', description)
         self.assertIn('https://tome.example/explorer/asset/GOLD/', description)
         self.assertNotIn(' [here](', description)
+
+
+class LeaderboardTests(unittest.IsolatedAsyncioTestCase):
+    BOARD = {
+        'period': 'last_week', 'starts_at': '2026-12-14T00:00:00+00:00', 'path': '/casino/leaderboard/',
+        'dealer': [{'place': 1, 'name': '@everyone', 'won': 1, 'played': 4}],
+        'holdem': [{'place': 1, 'name': '__bob__', 'won': 3, 'paid_won': 2, 'played': 5}],
+    }
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        previous = os.getcwd()
+        self.addCleanup(os.chdir, previous)
+        os.chdir(folder.name)
+        discord_bot.init_wallet_db()
+        self.tome = Mock()
+        self.tome.link_url.side_effect = lambda path: f'https://tome.example{path}'
+        self.tome.leaderboard.return_value = self.BOARD
+        self.channel = Mock(send=AsyncMock())
+        self.bot = Mock()
+        self.bot.get_channel.return_value = self.channel
+        for name, value in (('tome', self.tome), ('bot', self.bot), ('LEADERBOARD_CHANNEL_ID', 77)):
+            patcher = patch.object(discord_bot, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    async def test_command_shows_names_as_plain_text(self):
+        interaction = Mock()
+        interaction.response.is_done.return_value = True
+        interaction.followup.send = AsyncMock()
+        await discord_bot.leaderboard_slash.callback(interaction, 'all')
+        self.tome.leaderboard.assert_called_once_with('all')
+        sent = interaction.followup.send.await_args.kwargs
+        self.assertTrue(sent['ephemeral'])
+        dealer, holdem = (field.value for field in sent['embed'].fields)
+        self.assertNotIn('@everyone', dealer)
+        self.assertIn('won 1 hand', dealer)
+        self.assertNotIn('hands', dealer)
+        self.assertIn(r'\_\_bob\_\_', holdem)
+        self.assertIn('won 3 games (2 paid)', holdem)
+        self.assertIn('https://tome.example/casino/leaderboard/', sent['embed'].description)
+
+    async def test_each_week_is_posted_once(self):
+        for _ in range(2):
+            await discord_bot.post_weekly_leaderboard()
+        self.channel.send.assert_awaited_once()
+        self.assertIn('DECEMBER 14', self.channel.send.await_args.kwargs['embed'].title.upper())
+        self.assertFalse(self.channel.send.await_args.kwargs['allowed_mentions'].everyone)
+        self.tome.leaderboard.return_value = {**self.BOARD, 'starts_at': '2026-12-21T00:00:00+00:00'}
+        await discord_bot.post_weekly_leaderboard()
+        self.assertEqual(self.channel.send.await_count, 2)
+
+    async def test_refused_posts_are_retried_and_uncertain_ones_are_not(self):
+        for status, attempts in ((403, 2), (503, 1)):
+            with self.subTest(status=status):
+                discord_bot.release_leaderboard_week(77, '2026-12-14')
+                self.channel.send = AsyncMock(
+                    side_effect=discord_bot.discord.HTTPException(Mock(status=status, reason='no'), 'no'),
+                )
+                for _ in range(2):
+                    await discord_bot.leaderboard_loop.coro()
+                self.assertEqual(self.channel.send.await_count, attempts)
+
+    async def test_an_empty_week_is_not_posted(self):
+        self.tome.leaderboard.return_value = {**self.BOARD, 'dealer': [], 'holdem': []}
+        await discord_bot.post_weekly_leaderboard()
+        self.channel.send.assert_not_awaited()
+
+    async def test_loop_survives_errors(self):
+        for error in (TomeError('unavailable', 'down'), KeyError('dealer')):
+            self.tome.leaderboard.side_effect = error
+            await discord_bot.leaderboard_loop.coro()
+
+    def test_long_names_stay_inside_the_discord_limit(self):
+        rows = [{'place': n, 'name': '_' * 150, 'won': 5, 'played': 9} for n in range(1, 11)]
+        embed = discord_bot.build_leaderboard_embed({'dealer': rows, 'holdem': []}, 'T', 'more')
+        self.assertLessEqual(len(embed.fields[0].value), 1024)
 
 
 class DeliveryTests(unittest.IsolatedAsyncioTestCase):
