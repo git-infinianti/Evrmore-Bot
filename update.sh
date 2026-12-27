@@ -11,7 +11,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Use home directory installation path for Steam OS compatibility
 INSTALL_USER="${SUDO_USER:-$USER}"
 USER_HOME="$(eval echo "~${INSTALL_USER}")"
-BOT_INSTALL_DIR="${USER_HOME}/.local/share/evrNFTBOT"
+# install.sh puts the bot in ~/.Evrmore-Bot; older installs used ~/.local/share/evrNFTBOT.
+BOT_INSTALL_DIR="${USER_HOME}/.Evrmore-Bot"
+if [ ! -d "$BOT_INSTALL_DIR" ]; then
+    BOT_INSTALL_DIR="${USER_HOME}/.local/share/evrNFTBOT"
+fi
 VENV="$BOT_INSTALL_DIR/venv"
 DISTROBOX_MARKER="$BOT_INSTALL_DIR/.distrobox_container"
 PID_FILE="$BOT_INSTALL_DIR/bot.pid"
@@ -32,7 +36,7 @@ fi
 
 echo "Copying updated bot files..."
 cp -prf "$SCRIPT_DIR/discord_bot.py" "$BOT_INSTALL_DIR/discord_bot.py"
-cp -prf "$SCRIPT_DIR/channels.json" "$BOT_INSTALL_DIR/channels.json"
+cp -prf "$SCRIPT_DIR/defitome.py" "$BOT_INSTALL_DIR/defitome.py"
 
 # Never clobber a live configuration.json (it holds RPC creds/token) — only
 # drop one in if the install is somehow missing it.

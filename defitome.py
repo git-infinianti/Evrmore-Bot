@@ -1,0 +1,74 @@
+"""Client for the DeFi Tome companion API."""
+from urllib.parse import quote
+
+import requests
+
+
+class TomeError(Exception):
+    """A failed companion request. `code` is stable; the text is for logs."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+class TomeClient:
+    def __init__(self, url, key, network, timeout=10):
+        self.url = str(url or '').strip().rstrip('/')
+        self.key = str(key or '').strip()
+        self.network = network
+        self.timeout = timeout
+
+    @property
+    def enabled(self):
+        return bool(self.url and self.key)
+
+    def link_url(self, path):
+        """Turn a path returned by DeFi Tome into a link people can open."""
+        return f'{self.url}{path}'
+
+    def _request(self, method, path, **kwargs):
+        if not self.enabled:
+            raise TomeError('not_configured', 'defitome-url or DEFITOME_BOT_KEY is not set')
+        try:
+            response = requests.request(
+                method,
+                f'{self.url}/api/v1/companion/{path}',
+                headers={'X-Companion-Key': self.key},
+                timeout=self.timeout,
+                # A redirect would resend the key to wherever it points.
+                allow_redirects=False,
+                **kwargs,
+            )
+            body = response.json()
+        except (requests.RequestException, ValueError) as exc:
+            raise TomeError('unavailable', f'DeFi Tome did not answer: {exc}') from exc
+        if not isinstance(body, dict) or not body.get('success'):
+            details = body if isinstance(body, dict) else {}
+            raise TomeError(
+                details.get('code', 'unavailable'),
+                details.get('error', f'HTTP {response.status_code}'),
+            )
+        return body
+
+    def _get(self, path, **params):
+        return self._request('GET', path, params={'network': self.network, **params})
+
+    def link(self, code, discord_user_id, discord_username):
+        return self._request('POST', 'link/', json={
+            'code': code,
+            'discord_user_id': str(discord_user_id),
+            'discord_username': discord_username,
+        })
+
+    def unlink(self, discord_user_id):
+        return self._request('POST', 'unlink/', json={'discord_user_id': str(discord_user_id)})
+
+    def account(self, discord_user_id):
+        return self._get(f'accounts/{quote(str(discord_user_id), safe="")}/')
+
+    def offers(self, discord_user_id):
+        return self._get('offers/', discord_user_id=str(discord_user_id))
+
+    def markets(self):
+        return self._get('markets/')
