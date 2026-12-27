@@ -97,6 +97,24 @@ PASSWORD=your_evrmore_rpc_password
 
 Members then open **Settings > Discord Companion** on DeFi Tome, get a code, and run `/link` in Discord. If either value is missing, the DeFi Tome commands say the link is off and the rest of the bot works as usual.
 
+Set `DEFITOME_API_URL` in `.env` if the bot reaches DeFi Tome at another address than people do.
+
+### Use your own node (recommended)
+
+The bot asks the node to sign, which sends it the private keys of the wallet that is
+spending. Without the settings below they go to Evrmore's public server. Add these to `.env`:
+
+```bash
+RPC_URL=http://127.0.0.1:18819
+RPC_USER=your-rpc-username
+PASSWORD=your_evrmore_rpc_password
+```
+
+### Run it with DeFi Tome
+
+DeFi Tome's test site can start this bot with everything it needs, using the `Dockerfile` here.
+See its [guide](https://github.com/git-infinianti/DeFi-Tome/blob/main/.github/docs/TEST_SITE.md).
+
 ### 4. Run the installer
 
 ```bash

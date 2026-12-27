@@ -13,8 +13,10 @@ class TomeError(Exception):
 
 
 class TomeClient:
-    def __init__(self, url, key, network, timeout=10):
+    def __init__(self, url, key, network, timeout=10, api_url=''):
         self.url = str(url or '').strip().rstrip('/')
+        # The bot can reach DeFi Tome at another address than people do.
+        self.api_url = str(api_url or '').strip().rstrip('/') or self.url
         self.key = str(key or '').strip()
         self.network = network
         self.timeout = timeout
@@ -33,7 +35,7 @@ class TomeClient:
         try:
             response = requests.request(
                 method,
-                f'{self.url}/api/v1/companion/{path}',
+                f'{self.api_url}/api/v1/companion/{path}',
                 headers={'X-Companion-Key': self.key},
                 timeout=self.timeout,
                 # A redirect would resend the key to wherever it points.
