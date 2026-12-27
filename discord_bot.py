@@ -134,9 +134,10 @@ init_wallet_db()
 class PublicRpcClient:
     """Minimal JSON-RPC client for HTTPS public endpoints."""
     
-    def __init__(self, url, timeout=10):
+    def __init__(self, url, timeout=10, auth=None):
         self.url = str(url).rstrip('/')
         self.timeout = timeout
+        self.auth = auth
     
     def __getattr__(self, method_name):
         def _call(*args, **kwargs):
@@ -155,6 +156,7 @@ class PublicRpcClient:
                 self.url,
                 json=payload,
                 timeout=self.timeout,
+                auth=self.auth,
             )
             body = response.json()
             if body.get('error'):
@@ -169,12 +171,17 @@ DEFAULT_RPC_URLS = {
     'mainnet': 'https://evr-rpc-mainnet.evrmorecoin.org/rpc',
     'testnet': 'https://evr-rpc-testnet.evrmorecoin.org/rpc'
 }
-RPC_URL = data.get('rpc-url', DEFAULT_RPC_URLS.get(NETWORK, DEFAULT_RPC_URLS['testnet']))
-rpc = PublicRpcClient(url=RPC_URL, timeout=30)
+RPC_URL = os.environ.get('RPC_URL') or data.get(
+    'rpc-url', DEFAULT_RPC_URLS.get(NETWORK, DEFAULT_RPC_URLS['testnet'])
+)
+# RPC_USER is set only for your own node; the public endpoints take no login.
+RPC_USER = os.environ.get('RPC_USER')
+rpc = PublicRpcClient(url=RPC_URL, timeout=30, auth=(RPC_USER, PASSWORD) if RPC_USER else None)
 
 # DeFi Tome companion API. Stays off until both the URL and the key are set.
 tome = TomeClient(
-    url=data.get('defitome-url', ''),
+    url=os.environ.get('DEFITOME_URL') or data.get('defitome-url', ''),
+    api_url=os.environ.get('DEFITOME_API_URL', ''),
     key=os.environ.get('DEFITOME_BOT_KEY', ''),
     network=NETWORK,
 )

@@ -62,6 +62,19 @@ class ClientTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.client = TomeClient(f'http://127.0.0.1:{server.server_port}/', 'the-key', 'testnet')
 
+    def test_requests_use_the_private_address_and_links_the_public_one(self):
+        private = self.client.url
+        client = TomeClient('https://tome.example', 'key', 'testnet', api_url=private)
+        client.markets()
+        self.assertEqual(self.seen[0][1], '/api/v1/companion/markets/?network=testnet')
+        self.assertEqual(client.link_url('/defi/'), 'https://tome.example/defi/')
+
+    def test_the_node_login_is_sent_with_each_call(self):
+        self.reply = (200, {'result': 7, 'error': None})
+        node = discord_bot.PublicRpcClient(self.client.url, auth=('bot', 'secret'))
+        self.assertEqual(node.getblockcount(), 7)
+        self.assertEqual(self.seen[0][2]['Authorization'], 'Basic Ym90OnNlY3JldA==')
+
     def test_requests_carry_key_network_and_body(self):
         self.client.offers(42)
         self.client.link('ABCD-2345', 42, 'alice')
@@ -92,7 +105,7 @@ class ClientTests(unittest.TestCase):
                 self.assertEqual(len(self.seen), 1)
 
     def test_unreachable_site_and_missing_settings(self):
-        self.client.url = 'http://127.0.0.1:1'
+        self.client.api_url = 'http://127.0.0.1:1'
         self.assert_error('unavailable')
         self.client = TomeClient('', 'the-key', 'testnet')
         self.assert_error('not_configured')
