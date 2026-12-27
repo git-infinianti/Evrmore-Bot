@@ -72,3 +72,15 @@ class TomeClient:
 
     def markets(self):
         return self._get('markets/')
+
+    def announcements(self, discord_user_id):
+        return self._get('announcements/', discord_user_id=str(discord_user_id))
+
+    def deliveries(self):
+        return self._get('announcements/deliveries/')
+
+    def mark_delivered(self, discord_user_id, announcement_id):
+        return self._request('POST', 'announcements/delivered/', json={
+            'discord_user_id': str(discord_user_id),
+            'announcement_id': announcement_id,
+        })
