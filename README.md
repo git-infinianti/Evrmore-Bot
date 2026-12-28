@@ -102,16 +102,20 @@ To post last week's card game winners every Monday, set `leaderboard-channel-id`
 
 Set `DEFITOME_API_URL` in `.env` if the bot reaches DeFi Tome at another address than people do.
 
-### Use your own node (recommended)
+### Connect your own node (required)
 
-The bot asks the node to sign, which sends it the private keys of the wallet that is
-spending. Without the settings below they go to Evrmore's public server. Add these to `.env`:
+The bot works only with a node you run. It uses no public server, and it ignores the address of
+one in older settings. It asks the node to sign, which sends it the private keys of the wallet that
+is spending. Add these to `.env`:
 
 ```bash
 RPC_URL=http://127.0.0.1:18819
 RPC_USER=your-rpc-username
 PASSWORD=your_evrmore_rpc_password
 ```
+
+If the node runs on another computer, put that computer's address in `RPC_URL`. Without `RPC_URL`
+the bot looks for a node on its own computer.
 
 Use the RPC port (8819 on mainnet, 18819 on testnet), not the peer port (8820 or 18820), and set
 `network` in `configuration.json` to the same network. The node needs `addressindex=1`.

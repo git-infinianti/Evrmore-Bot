@@ -31,16 +31,9 @@ def test_rpc_connection(config, network_name="Test"):
     username = os.getenv('RPC_USERNAME', 'evrmoreuser')
     password = os.getenv('PASSWORD', '')
     
-    # Handle public RPC endpoints (HTTPS, port 443)
-    if 'evrmorecoin.org' in host:
-        # Public endpoints use HTTPS on port 443, don't append port
-        url = host.rstrip('/')
-        auth = None
-        print(f"🌐 Testing public RPC endpoint: {url}")
-    else:
-        url = f"http://{host}:{port}"
-        auth = HTTPBasicAuth(username, password)
-        print(f"🔒 Testing private RPC endpoint: {url}")
+    url = f"http://{host}:{port}"
+    auth = HTTPBasicAuth(username, password)
+    print(f"🔒 Testing RPC endpoint: {url}")
     
     payload = {
         "jsonrpc": "1.0",
@@ -68,10 +61,8 @@ def test_rpc_connection(config, network_name="Test"):
                 return False
         elif response.status_code == 404:
             print(f"⚠️  RPC endpoint returned 404 - This may indicate:")
-            print(f"   - Public RPC server requires authentication")
             print(f"   - Endpoint URL is incorrect")
             print(f"   - Server is behind a proxy/firewall")
-            print(f"   Try using a local Evrmore node instead")
             return False
         else:
             print(f"❌ HTTP Error: {response.status_code} - {response.text[:200]}")
@@ -100,8 +91,8 @@ def test_getaddressutxos(config):
         print("⚠️  Skipping getaddressutxos test - no wallet address configured")
         return True
     
-    url = f"http://{host}:{port}" if 'evrmorecoin.org' not in host else f"{host}:{port}"
-    auth = HTTPBasicAuth(username, password) if 'evrmorecoin.org' not in host else None
+    url = f"http://{host}:{port}"
+    auth = HTTPBasicAuth(username, password)
     
     payload = {
         "jsonrpc": "1.0",

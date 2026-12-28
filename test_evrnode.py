@@ -145,24 +145,23 @@ class NodeFailureTests(unittest.TestCase):
 
 
 class SettingsTests(unittest.TestCase):
-    PUBLIC = discord_bot.DEFAULT_RPC_URLS
-
     def test_env_url_wins(self):
         url = discord_bot.choose_rpc_url('http://a:1', {'rpc-url': 'http://b:1'}, 'testnet')
         self.assertEqual(url, 'http://a:1')
 
-    def test_network_picks_the_public_endpoint(self):
-        config = {'rpcurl': self.PUBLIC['testnet']}
-        self.assertEqual(discord_bot.choose_rpc_url(None, config, 'mainnet'), self.PUBLIC['mainnet'])
+    def test_public_servers_in_old_settings_are_ignored(self):
+        public = 'https://evr-rpc-testnet.evrmorecoin.org/rpc'
+        for config in ({}, {'rpcurl': public}, {'rpc-url': public}):
+            with self.subTest(config=config):
+                self.assertEqual(discord_bot.choose_rpc_url(public, config, 'testnet'), 'http://127.0.0.1:18819')
+                self.assertEqual(discord_bot.choose_rpc_url(None, config, 'mainnet'), 'http://127.0.0.1:8819')
+        own = {'rpcurl': 'http://192.0.2.7:18819'}
+        self.assertEqual(discord_bot.choose_rpc_url(public, own, 'testnet'), 'http://192.0.2.7:18819')
+        self.assertTrue(discord_bot.is_public_server('evr-rpc-mainnet.evrmorecoin.org/rpc'))
 
     def test_own_node_in_rpcurl_is_used(self):
         config = {'rpcurl': 'http://127.0.0.1:18819'}
         self.assertEqual(discord_bot.choose_rpc_url(None, config, 'testnet'), 'http://127.0.0.1:18819')
-
-    def test_login_stays_away_from_the_public_endpoints(self):
-        self.assertIsNone(discord_bot.choose_rpc_user(self.PUBLIC['testnet'], 'me'))
-        self.assertIsNone(discord_bot.choose_rpc_user(self.PUBLIC['testnet'] + '/', 'me'))
-        self.assertEqual(discord_bot.choose_rpc_user('http://127.0.0.1:8819', 'me'), 'me')
 
 
 def fake_interaction():

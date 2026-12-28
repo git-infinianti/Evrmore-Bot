@@ -1,6 +1,6 @@
 {
     "prefix": "Evrmore Bot",
-    "rpcurl": "https://evr-rpc-testnet.evrmorecoin.org/rpc",
+    "rpcurl": "http://127.0.0.1:18819",
     "network": "testnet",
     "defitome-url": "https://defitome.com",
     "log": "evr.log",

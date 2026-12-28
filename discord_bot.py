@@ -7,6 +7,7 @@ import hashlib
 import struct
 import re
 import threading
+from urllib.parse import urlsplit
 from typing import Dict, List, Optional, Set
 from json import load
 from datetime import datetime
@@ -139,29 +140,25 @@ init_wallet_db()
 # RPC CLIENT
 # ============================================================================
 
-# Use public RPC endpoint with network-aware URL
-DEFAULT_RPC_URLS = {
-    'mainnet': 'https://evr-rpc-mainnet.evrmorecoin.org/rpc',
-    'testnet': 'https://evr-rpc-testnet.evrmorecoin.org/rpc'
-}
-def choose_rpc_url(env_url, config, network):
-    """Pick the node: RPC_URL in .env, then configuration.json, then the public endpoint."""
-    default = DEFAULT_RPC_URLS.get(network, DEFAULT_RPC_URLS['testnet'])
-    if env_url:
-        return env_url
-    if config.get('rpc-url'):
-        return config['rpc-url']
-    # configuration.json ships with "rpcurl" set to the public testnet endpoint. The
-    # network setting decides between the public endpoints, so only another node counts.
-    url = config.get('rpcurl')
-    return url if url and url not in DEFAULT_RPC_URLS.values() else default
+LOCAL_RPC_PORTS = {'mainnet': 8819, 'testnet': 18819}
 
-def choose_rpc_user(url, user):
-    """Keep the login of your own node away from the public endpoints, which take none."""
-    return None if url.rstrip('/') in DEFAULT_RPC_URLS.values() else user
+def is_public_server(url):
+    """Evrmore's public servers. Older settings name them, but the bot no longer uses them."""
+    try:
+        host = urlsplit(url if '//' in url else f'//{url}').hostname or ''
+    except ValueError:
+        return False
+    return host == 'evrmorecoin.org' or host.endswith('.evrmorecoin.org')
+
+def choose_rpc_url(env_url, config, network):
+    """Pick your node: RPC_URL in .env, then configuration.json, then a node on this computer."""
+    for url in (env_url, config.get('rpc-url'), config.get('rpcurl')):
+        if url and not is_public_server(url.strip()):
+            return url
+    return f"http://127.0.0.1:{LOCAL_RPC_PORTS.get(network, LOCAL_RPC_PORTS['testnet'])}"
 
 RPC_URL = choose_rpc_url(os.environ.get('RPC_URL'), data, NETWORK)
-RPC_USER = choose_rpc_user(RPC_URL, os.environ.get('RPC_USER'))
+RPC_USER = os.environ.get('RPC_USER')
 rpc = NodeClient(url=RPC_URL, timeout=30, user=RPC_USER, password=PASSWORD)
 
 # Sends run in threads. One at a time, so that two sends never pick the same coins.
