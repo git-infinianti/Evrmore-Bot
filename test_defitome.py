@@ -72,7 +72,7 @@ class ClientTests(unittest.TestCase):
 
     def test_the_node_login_is_sent_with_each_call(self):
         self.reply = (200, {'result': 7, 'error': None})
-        node = discord_bot.PublicRpcClient(self.client.url, auth=('bot', 'secret'))
+        node = discord_bot.NodeClient(self.client.url, user='bot', password='secret')
         self.assertEqual(node.getblockcount(), 7)
         self.assertEqual(self.seen[0][2]['Authorization'], 'Basic Ym90OnNlY3JldA==')
 
