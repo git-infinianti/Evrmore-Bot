@@ -37,6 +37,7 @@ fi
 echo "Copying updated bot files..."
 cp -prf "$SCRIPT_DIR/discord_bot.py" "$BOT_INSTALL_DIR/discord_bot.py"
 cp -prf "$SCRIPT_DIR/defitome.py" "$BOT_INSTALL_DIR/defitome.py"
+cp -prf "$SCRIPT_DIR/evrnode.py" "$BOT_INSTALL_DIR/evrnode.py"
 
 # Never clobber a live configuration.json (it holds RPC creds/token) — only
 # drop one in if the install is somehow missing it.

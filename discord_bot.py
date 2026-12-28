@@ -6,6 +6,7 @@ import sqlite3
 import hashlib
 import struct
 import re
+import threading
 from typing import Dict, List, Optional, Set
 from json import load
 from datetime import datetime
@@ -16,7 +17,6 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 from discord.ui import View, Modal, TextInput
-from requests import post
 from base58 import b58decode_check, b58encode_check, b58decode, b58encode
 from hdwallet import HDWallet, cryptocurrencies
 from hdwallet.entropies import BIP39Entropy
@@ -24,6 +24,7 @@ from hdwallet.mnemonics import BIP39Mnemonic
 from hdwallet.derivations import BIP44Derivation, CHANGES
 from collections import OrderedDict
 from defitome import TomeClient, TomeError
+from evrnode import NodeClient, NodeError, RpcError
 
 # ============================================================================
 # CONFIGURATION & LOGGING
@@ -135,55 +136,36 @@ def init_wallet_db():
 init_wallet_db()
 
 # ============================================================================
-# RPC CLIENT (Public Endpoints Only - DeFi-Tome Pattern)
+# RPC CLIENT
 # ============================================================================
-
-class PublicRpcClient:
-    """Minimal JSON-RPC client for HTTPS public endpoints."""
-    
-    def __init__(self, url, timeout=10, auth=None):
-        self.url = str(url).rstrip('/')
-        self.timeout = timeout
-        self.auth = auth
-    
-    def __getattr__(self, method_name):
-        def _call(*args, **kwargs):
-            params = list(args)
-            if kwargs:
-                params.append(kwargs)
-            
-            payload = {
-                'jsonrpc': '1.0',
-                'id': 'evrmorebot-public-rpc',
-                'method': method_name,
-                'params': params,
-            }
-            
-            response = post(
-                self.url,
-                json=payload,
-                timeout=self.timeout,
-                auth=self.auth,
-            )
-            body = response.json()
-            if body.get('error'):
-                raise Exception(str(body['error']))
-            response.raise_for_status()
-            return body.get('result')
-        
-        return _call
 
 # Use public RPC endpoint with network-aware URL
 DEFAULT_RPC_URLS = {
     'mainnet': 'https://evr-rpc-mainnet.evrmorecoin.org/rpc',
     'testnet': 'https://evr-rpc-testnet.evrmorecoin.org/rpc'
 }
-RPC_URL = os.environ.get('RPC_URL') or data.get(
-    'rpc-url', DEFAULT_RPC_URLS.get(NETWORK, DEFAULT_RPC_URLS['testnet'])
-)
-# RPC_USER is set only for your own node; the public endpoints take no login.
-RPC_USER = os.environ.get('RPC_USER')
-rpc = PublicRpcClient(url=RPC_URL, timeout=30, auth=(RPC_USER, PASSWORD) if RPC_USER else None)
+def choose_rpc_url(env_url, config, network):
+    """Pick the node: RPC_URL in .env, then configuration.json, then the public endpoint."""
+    default = DEFAULT_RPC_URLS.get(network, DEFAULT_RPC_URLS['testnet'])
+    if env_url:
+        return env_url
+    if config.get('rpc-url'):
+        return config['rpc-url']
+    # configuration.json ships with "rpcurl" set to the public testnet endpoint. The
+    # network setting decides between the public endpoints, so only another node counts.
+    url = config.get('rpcurl')
+    return url if url and url not in DEFAULT_RPC_URLS.values() else default
+
+def choose_rpc_user(url, user):
+    """Keep the login of your own node away from the public endpoints, which take none."""
+    return None if url.rstrip('/') in DEFAULT_RPC_URLS.values() else user
+
+RPC_URL = choose_rpc_url(os.environ.get('RPC_URL'), data, NETWORK)
+RPC_USER = choose_rpc_user(RPC_URL, os.environ.get('RPC_USER'))
+rpc = NodeClient(url=RPC_URL, timeout=30, user=RPC_USER, password=PASSWORD)
+
+# Sends run in threads. One at a time, so that two sends never pick the same coins.
+SEND_LOCK = threading.Lock()
 
 # DeFi Tome companion API. Stays off until both the URL and the key are set.
 tome = TomeClient(
@@ -413,21 +395,24 @@ def create_raw_transaction(inputs, outputs, locktime=0):
     
     return tx.hex()
 
+def call_with_addresses(method, request_obj):
+    """Call an address index method. Some providers want a plain list, not an object."""
+    try:
+        return method(request_obj)
+    except RpcError as exc:
+        try:
+            return method(request_obj['addresses'])
+        except RpcError:
+            # Evrmore nodes reject the list form, so the first error is the real one.
+            raise exc from None
+
 def get_address_utxos(address, asset_name=None):
     """Get UTXOs for an address"""
     request_obj = {'addresses': [address]}
     if asset_name:
         request_obj['assetName'] = str(asset_name)
     
-    try:
-        utxos = rpc.getaddressutxos(request_obj)
-    except Exception as e:
-        logger.debug(f'getaddressutxos with object failed: {e}, trying with positional arg')
-        try:
-            utxos = rpc.getaddressutxos([address])
-        except:
-            utxos = []
-    
+    utxos = call_with_addresses(rpc.getaddressutxos, request_obj)
     if not isinstance(utxos, list):
         logger.warning(f'Unexpected UTXO response type: {type(utxos)}')
         return []
@@ -541,7 +526,7 @@ def sign_raw_transaction(raw_tx_hex, wif_keys):
     """Sign raw transaction with provided WIF keys"""
     try:
         signed = rpc.signrawtransaction(raw_tx_hex, [], wif_keys, 'ALL')
-    except:
+    except RpcError:
         signed = rpc.signrawtransaction(raw_tx_hex, None, wif_keys)
     
     if isinstance(signed, dict):
@@ -584,6 +569,9 @@ def broadcast_transaction(signed_hex, diagnostic_context=None):
             if not result.get('allowed', False):
                 reason = result.get('reject-reason') or result.get('reject_reason') or 'rejected'
                 raise Exception(f'Transaction rejected: {reason}')
+    except NodeError:
+        # Nothing was sent yet, so stop here.
+        raise
     except Exception as e:
         # If mempool test explicitly rejects the tx, surface it.
         if 'Transaction rejected:' in str(e):
@@ -591,7 +579,17 @@ def broadcast_transaction(signed_hex, diagnostic_context=None):
         # Otherwise only skip when the precheck endpoint itself is unavailable.
         logger.warning(f'Mempool test skipped: {e}')
     
-    return rpc.sendrawtransaction(signed_hex)
+    try:
+        return rpc.sendrawtransaction(signed_hex)
+    except NodeError as exc:
+        if not exc.maybe_delivered:
+            raise
+        raise NodeError(
+            f'The transaction may have been sent. {exc}',
+            'The network took too long to confirm this send, so it may have gone through. '
+            'Check **Transactions** in `/menu` before you send again.',
+            maybe_delivered=True,
+        ) from None
 
 def create_and_send_evr(from_address, to_address, amount_evr, wif_keys):
     """Create, sign, and broadcast EVR transaction using raw workflow"""
@@ -704,6 +702,8 @@ def _asset_utxo_display_amount(utxo, asset_name, asset_units):
                     decoded_amount = asset_obj.get('amount')
                     if decoded_name == str(asset_name).upper() and decoded_amount is not None:
                         return Decimal(str(decoded_amount))
+        except NodeError:
+            raise
         except Exception:
             pass
 
@@ -736,6 +736,8 @@ def _asset_utxo_evr_sats(utxo):
             for output in tx.get('vout', []):
                 if int(output.get('n', -1)) == int(vout):
                     return to_satoshis(output.get('value', 0))
+    except NodeError:
+        raise
     except Exception as exc:
         logger.warning(f'Unable to read EVR value for asset UTXO {txid}:{vout}: {exc}')
     return 0
@@ -981,16 +983,36 @@ def embed_message(name, value, color):
     """Create Discord embed"""
     return discord.Embed(title=name, description=value, color=color)
 
+async def show_error(interaction, title, msg):
+    """Show an error whether or not the interaction was answered already."""
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(embed=embed_message(title, msg, RED), ephemeral=True)
+        else:
+            await interaction.response.send_message(embed=embed_message(title, msg, RED), ephemeral=True)
+    except (discord.HTTPException, aiohttp.ClientError) as exc:
+        logger.warning(f'Could not show an error for interaction {interaction.id}: {exc}')
+
+async def node_request(interaction, function, *args):
+    """Run a function that calls the node off the event loop. Returns None once an error was shown."""
+    try:
+        return await asyncio.to_thread(function, *args)
+    except NodeError as exc:
+        logger.error(f'Node request failed. {exc}')
+        await show_error(interaction, '⚠️ EVRMORE NETWORK', exc.user_message)
+        return None
+
+def get_total_balance(addresses):
+    """Get the spendable EVR balance of several addresses together."""
+    return sum((get_address_balance(address) for address in addresses), Decimal('0'))
+
+def send_one_at_a_time(send, *args):
+    with SEND_LOCK:
+        return send(*args)
+
 def get_address_balance(address):
     """Get the spendable native EVR balance for an address."""
-    try:
-        utxos = rpc.getaddressutxos({'addresses': [address]})
-    except Exception:
-        try:
-            utxos = rpc.getaddressutxos([address])
-        except Exception as exc:
-            logger.error(f'Error getting balance for {address}: {exc}')
-            raise
+    utxos = call_with_addresses(rpc.getaddressutxos, {'addresses': [address]})
 
     if not isinstance(utxos, list):
         raise Exception(f'Unexpected UTXO response for {address}: {type(utxos).__name__}')
@@ -1027,6 +1049,8 @@ def get_asset_balances(addresses):
                     amount_decimal = Decimal(str(item.get('amount', 0)))
                     if asset_name and amount_decimal > 0:
                         balances[asset_name] = balances.get(asset_name, Decimal('0')) + amount_decimal
+        except NodeError:
+            raise
         except Exception as e:
             logger.debug(f'Error getting asset balances for {address}: {e}')
             failed_addresses.append(address)
@@ -1054,6 +1078,9 @@ def get_asset_balances(addresses):
 
                 if amount_decimal > 0:
                     balances[asset_name] = balances.get(asset_name, Decimal('0')) + amount_decimal
+        except NodeError:
+            # An unreachable node must not look like an empty vault.
+            raise
         except Exception as fallback_error:
             logger.debug(f'Fallback error for {address}: {fallback_error}')
             continue
@@ -1065,7 +1092,9 @@ def is_valid_address(address):
     try:
         result = rpc.validateaddress(address)
         return result.get('isvalid', False)
-    except:
+    except NodeError:
+        raise
+    except Exception:
         return False
 
 def is_valid_amount(amount):
@@ -1115,10 +1144,7 @@ def extract_vout_addresses(vout_entry):
 
 def get_address_txids(addresses):
     """Fetch transaction IDs for a set of addresses (newest first)."""
-    try:
-        result = rpc.getaddresstxids({'addresses': addresses})
-    except Exception:
-        result = rpc.getaddresstxids(addresses)
+    result = call_with_addresses(rpc.getaddresstxids, {'addresses': addresses})
 
     if not isinstance(result, list):
         return []
@@ -1302,12 +1328,16 @@ class TransactionsView(View):
 
         for txid in page_txids:
             try:
-                tx = summarize_transaction(txid, self.address_set, self.tx_cache, self.prev_tx_cache)
+                tx = await asyncio.to_thread(
+                    summarize_transaction, txid, self.address_set, self.tx_cache, self.prev_tx_cache
+                )
                 amount_str = f"{tx['amount'].quantize(Decimal('0.00000001'), rounding=ROUND_DOWN)} EVR"
                 line1 = f"{tx['direction']} • {amount_str} • {tx['status']} ({tx['confirmations']} conf)"
                 line2 = f"{tx['time']}"
                 line3 = f"`{txid}`"
                 value = f'{line1}\n{line2}\n{line3}'
+            except NodeError:
+                raise
             except Exception as e:
                 logger.error(f'Failed to summarize tx {txid}: {e}')
                 value = f'Could not decode transaction details.\n`{txid}`'
@@ -1321,9 +1351,17 @@ class TransactionsView(View):
         return embed
 
     async def update_message(self, interaction: discord.Interaction):
+        # Discord waits three seconds for an answer, and the node can take longer.
+        if not interaction.response.is_done():
+            await interaction.response.defer()
         self._sync_button_state()
-        embed = await self.build_embed()
-        await interaction.response.edit_message(embed=embed, view=self)
+        try:
+            embed = await self.build_embed()
+        except NodeError as exc:
+            logger.error(f'Transaction page failed. {exc}')
+            await show_error(interaction, '⚠️ EVRMORE NETWORK', exc.user_message)
+            return
+        await interaction.edit_original_response(embed=embed, view=self)
 
     async def on_timeout(self):
         for child in self.children:
@@ -1381,7 +1419,11 @@ class TransactionsView(View):
             await interaction.response.send_message(embed=embed_message('🔒 ACCESS DENIED', msg, RED), ephemeral=True)
             return
 
-        self.txids = get_address_txids(self.addresses)
+        await interaction.response.defer()
+        txids = await node_request(interaction, get_address_txids, self.addresses)
+        if txids is None:
+            return
+        self.txids = txids
         self.total_pages = max(1, math.ceil(len(self.txids) / self.page_size))
         self.page_index = min(self.page_index, self.total_pages - 1)
         self.refresh_select_options()
@@ -1397,7 +1439,9 @@ async def open_transactions_panel(interaction: discord.Interaction, user: discor
     if primary not in addresses:
         addresses.insert(0, primary)
 
-    txids = get_address_txids(addresses)
+    txids = await node_request(interaction, get_address_txids, addresses)
+    if txids is None:
+        return
     if not txids:
         msg = f'{user.mention}, no transactions found yet for your wallet.'
         await interaction.followup.send(embed=embed_message('📭 NO TRANSACTIONS', msg, RED), ephemeral=True)
@@ -1428,19 +1472,19 @@ async def menu_slash(interaction: discord.Interaction):
                 await interaction.response.send_message(embed=embed_message('⚠️ ERROR', msg, RED), ephemeral=True)
                 return
             
-            # Check balance via RPC using getaddressbalance
+            if not await acknowledge_interaction(interaction):
+                return
+
             try:
-                total_balance = Decimal('0')
-                for addr in addresses:
-                    balance = get_address_balance(addr)
-                    total_balance += balance
-                    logger.debug(f'Balance for {addr}: {balance} EVR')
+                total_balance = await node_request(interaction, get_total_balance, addresses)
+                if total_balance is None:
+                    return
                 msg = f'{user.mention}, your vault is sitting at **{total_balance} $EVR**. Not bad.'
-                await interaction.response.send_message(embed=embed_message('💰 BALANCE', msg, GREEN), ephemeral=True)
+                await interaction.followup.send(embed=embed_message('💰 BALANCE', msg, GREEN), ephemeral=True)
             except Exception as e:
                 logger.error(f'Balance check error: {e}', exc_info=True)
                 msg = 'Something glitched in the vault. Try again in a moment!'
-                await interaction.response.send_message(embed=embed_message('⚠️ ERROR', msg, RED), ephemeral=True)
+                await show_error(interaction, '⚠️ ERROR', msg)
         
         @discord.ui.button(label='Asset Vault', emoji='🎒', style=discord.ButtonStyle.primary)
         async def asset_balance(self, interaction: discord.Interaction, button: discord.ui.button):
@@ -1450,7 +1494,12 @@ async def menu_slash(interaction: discord.Interaction):
                 await interaction.response.send_message(embed=embed_message('⚠️ ERROR', msg, RED), ephemeral=True)
                 return
             
-            asset_balances = get_asset_balances(addresses)
+            if not await acknowledge_interaction(interaction):
+                return
+
+            asset_balances = await node_request(interaction, get_asset_balances, addresses)
+            if asset_balances is None:
+                return
             logger.debug(f'Asset balances found: {asset_balances}')
             
             # Filter out EVR from asset balances - only show non-EVR assets
@@ -1461,10 +1510,12 @@ async def menu_slash(interaction: discord.Interaction):
                 for asset, balance in non_evr_assets.items():
                     msg = f'`{asset}` — **{balance}**'
                     embeds.append(embed_message('🎒 ASSET VAULT', msg, GREEN))
-                await interaction.response.send_message(embeds=embeds, ephemeral=True)
+                # Discord takes at most ten embeds in a message.
+                for start in range(0, len(embeds), 10):
+                    await interaction.followup.send(embeds=embeds[start:start + 10], ephemeral=True)
             else:
                 msg = f'{user.mention}, your vault is empty for now — time to change that.'
-                await interaction.response.send_message(embed=embed_message('🎒 ASSET VAULT', msg, RED), ephemeral=True)
+                await interaction.followup.send(embed=embed_message('🎒 ASSET VAULT', msg, RED), ephemeral=True)
         
         @discord.ui.button(label='Deposit', emoji='📥', style=discord.ButtonStyle.secondary)
         async def deposit(self, interaction: discord.Interaction, button: discord.ui.button):
@@ -1483,6 +1534,9 @@ async def menu_slash(interaction: discord.Interaction):
 
             try:
                 await open_transactions_panel(interaction, interaction.user)
+            except NodeError as exc:
+                logger.error(f'Transactions menu button failed. {exc}')
+                await show_error(interaction, '⚠️ EVRMORE NETWORK', exc.user_message)
             except Exception as e:
                 logger.error(f'Transactions menu button error: {e}', exc_info=True)
                 msg = 'Could not load transaction history right now. Try again in a moment.'
@@ -1566,7 +1620,10 @@ class SendEvrModal(Modal, title='Send EVR'):
 
         to_address = raw_destination
 
-        if not is_valid_address(to_address):
+        address_ok = await node_request(interaction, is_valid_address, to_address)
+        if address_ok is None:
+            return
+        if not address_ok:
             msg = "That address doesn't look right — give it another look!"
             await interaction.followup.send(embed=embed_message('ERROR', msg, RED), ephemeral=True)
             return
@@ -1576,7 +1633,11 @@ class SendEvrModal(Modal, title='Send EVR'):
         wif = wallet.get_wif()
 
         try:
-            result = create_and_send_evr(from_address, to_address, amount, [wif])
+            result = await node_request(
+                interaction, send_one_at_a_time, create_and_send_evr, from_address, to_address, amount, [wif]
+            )
+            if result is None:
+                return
             txid = result['txid']
             logger.info(f'{user.name}#{user.id} sent {amount} EVR to {to_address} TX: {txid}')
             recipient_display = f'`{to_address}`'
@@ -1640,7 +1701,11 @@ class SendEvrToUserModal(Modal, title='Send EVR to User'):
         wif = wallet.get_wif()
 
         try:
-            result = create_and_send_evr(from_address, to_address, amount, [wif])
+            result = await node_request(
+                interaction, send_one_at_a_time, create_and_send_evr, from_address, to_address, amount, [wif]
+            )
+            if result is None:
+                return
             txid = result['txid']
             logger.info(f'{user.name}#{user.id} sent {amount} EVR to {to_address} TX: {txid}')
             msg = f"{user.mention} just sent `{amount}` $EVR to {self.recipient_display}.\nTXID: `{txid}`"
@@ -1738,7 +1803,10 @@ class SendAssetModal(Modal, title='Send Asset'):
 
         to_address = raw_destination
 
-        if not is_valid_address(to_address):
+        address_ok = await node_request(interaction, is_valid_address, to_address)
+        if address_ok is None:
+            return
+        if not address_ok:
             await interaction.followup.send(embed=embed_message('ERROR', "That address doesn't look right — give it another look!", RED), ephemeral=True)
             return
 
@@ -1751,7 +1819,9 @@ class SendAssetModal(Modal, title='Send Asset'):
             from_addresses = [primary]
 
         # Fast balance sanity check before RPC submit.
-        balances = get_asset_balances(from_addresses)
+        balances = await node_request(interaction, get_asset_balances, from_addresses)
+        if balances is None:
+            return
         available = Decimal(str(balances.get(self.asset_name, Decimal('0'))))
         if available < amount_decimal:
             msg = f'Insufficient {self.asset_name} balance. Need {amount_decimal}, have {available}.'
@@ -1761,7 +1831,10 @@ class SendAssetModal(Modal, title='Send Asset'):
         try:
             evr_change_index = 1 if wallet.get_address(index=1) != to_address else 2
             evr_change_address = wallet.get_address(index=evr_change_index)
-            result = create_and_send_asset_raw(
+            result = await node_request(
+                interaction,
+                send_one_at_a_time,
+                create_and_send_asset_raw,
                 from_addresses,
                 primary,
                 evr_change_address,
@@ -1770,6 +1843,8 @@ class SendAssetModal(Modal, title='Send Asset'):
                 amount_decimal,
                 wallet.get_all_wifs(),
             )
+            if result is None:
+                return
             txid = result['txid']
         except Exception as e:
             logger.error(f'Asset send error ({self.asset_name}): {e}')
@@ -1841,7 +1916,10 @@ class SendAssetToUserModal(Modal, title='Send Asset to User'):
             return
 
         to_address = self.destination_address
-        if not is_valid_address(to_address):
+        address_ok = await node_request(interaction, is_valid_address, to_address)
+        if address_ok is None:
+            return
+        if not address_ok:
             await interaction.followup.send(embed=embed_message('ERROR', "That address doesn't look right — give it another look!", RED), ephemeral=True)
             return
 
@@ -1853,7 +1931,9 @@ class SendAssetToUserModal(Modal, title='Send Asset to User'):
         if not from_addresses:
             from_addresses = [primary]
 
-        balances = get_asset_balances(from_addresses)
+        balances = await node_request(interaction, get_asset_balances, from_addresses)
+        if balances is None:
+            return
         available = Decimal(str(balances.get(self.asset_name, Decimal('0'))))
         if available < amount_decimal:
             msg = f'Insufficient {self.asset_name} balance. Need {amount_decimal}, have {available}.'
@@ -1863,7 +1943,10 @@ class SendAssetToUserModal(Modal, title='Send Asset to User'):
         try:
             evr_change_index = 1 if wallet.get_address(index=1) != to_address else 2
             evr_change_address = wallet.get_address(index=evr_change_index)
-            result = create_and_send_asset_raw(
+            result = await node_request(
+                interaction,
+                send_one_at_a_time,
+                create_and_send_asset_raw,
                 from_addresses,
                 primary,
                 evr_change_address,
@@ -1872,6 +1955,8 @@ class SendAssetToUserModal(Modal, title='Send Asset to User'):
                 amount_decimal,
                 wallet.get_all_wifs(),
             )
+            if result is None:
+                return
             txid = result['txid']
         except Exception as e:
             logger.error(f'Asset send error ({self.asset_name}): {e}')
@@ -2006,7 +2091,9 @@ class SendMenuView(View):
         if primary not in addresses:
             addresses.insert(0, primary)
 
-        balances = get_asset_balances(addresses)
+        balances = await node_request(interaction, get_asset_balances, addresses)
+        if balances is None:
+            return
         asset_balances = {
             name: amount
             for name, amount in balances.items()
@@ -2044,9 +2131,9 @@ async def send_slash(interaction: discord.Interaction):
         if primary not in addresses:
             addresses.insert(0, primary)
 
-        total_balance = Decimal('0')
-        for address in addresses:
-            total_balance += get_address_balance(address)
+        total_balance = await node_request(interaction, get_total_balance, addresses)
+        if total_balance is None:
+            return
 
         balance_text = total_balance.quantize(Decimal('0.00000001'), rounding=ROUND_DOWN)
         intro = discord.Embed(
@@ -2457,8 +2544,24 @@ async def info_slash(interaction: discord.Interaction):
     """
     await interaction.response.send_message(embed=embed_message('📖 INFO', msg, GREEN), ephemeral=True)
 
+def check_node():
+    """Say at startup whether the node answers, so setup mistakes show before anyone uses the bot."""
+    try:
+        height = rpc.getblockcount()
+        return True, f'Evrmore node OK: {rpc.address} is at block {height} (network setting: {NETWORK})'
+    except (NodeError, RpcError) as exc:
+        return False, f'Evrmore node problem: {exc}'
+
+node_checked = False
+
 @bot.event
 async def on_ready():
+    global node_checked
+    if not node_checked:
+        node_checked = True
+        ok, report = await asyncio.to_thread(check_node)
+        logger.log(logging.INFO if ok else logging.ERROR, report)
+        print(report)
     # on_ready runs again after a reconnect.
     if tome.enabled and not announcement_loop.is_running():
         announcement_loop.start()

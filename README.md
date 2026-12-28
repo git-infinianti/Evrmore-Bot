@@ -113,6 +113,12 @@ RPC_USER=your-rpc-username
 PASSWORD=your_evrmore_rpc_password
 ```
 
+Use the RPC port (8819 on mainnet, 18819 on testnet), not the peer port (8820 or 18820), and set
+`network` in `configuration.json` to the same network. The node needs `addressindex=1`.
+
+When the bot starts, it prints one line that says whether the node answers. If it does not, the line
+says what to fix. Later failures go to the log file (`evr.log`) with the HTTP status and the reason.
+
 ### Run it with DeFi Tome
 
 DeFi Tome's test site can start this bot with everything it needs, using the `Dockerfile` here.
@@ -233,6 +239,7 @@ The bot can only read from DeFi Tome. Accepting a swap or spending from a DeFi T
 ```
 discord_bot.py        — Main bot: commands, RPC calls, embed builders
 defitome.py           — Client for the DeFi Tome companion API
+evrnode.py            — Client for the Evrmore node, and what its failures mean
 configuration.json    — Runtime configuration (non-secret values)
 .env                  — Secrets: Discord TOKEN, RPC PASSWORD
 buy.db                — SQLite database for open buy orders (auto-created)

@@ -76,6 +76,7 @@ install_steamos_distrobox() {
     echo "Copying bot files..."
     cp -prf "$SCRIPT_DIR/discord_bot.py" "$BOT_INSTALL_DIR/discord_bot.py"
     cp -prf "$SCRIPT_DIR/defitome.py" "$BOT_INSTALL_DIR/defitome.py"
+    cp -prf "$SCRIPT_DIR/evrnode.py" "$BOT_INSTALL_DIR/evrnode.py"
     cp -prf "$SCRIPT_DIR/configuration.json" "$BOT_INSTALL_DIR/configuration.json"
     cp -prf "$SCRIPT_DIR/.env" "$BOT_INSTALL_DIR/.env"
 
@@ -193,6 +194,7 @@ python3 -m venv venv
 echo "Copying bot files..."
 cp -prf "$SCRIPT_DIR/discord_bot.py" "$BOT_INSTALL_DIR/discord_bot.py"
 cp -prf "$SCRIPT_DIR/defitome.py" "$BOT_INSTALL_DIR/defitome.py"
+cp -prf "$SCRIPT_DIR/evrnode.py" "$BOT_INSTALL_DIR/evrnode.py"
 cp -prf "$SCRIPT_DIR/configuration.json" "$BOT_INSTALL_DIR/configuration.json"
 cp -prf "$SCRIPT_DIR/.env" "$BOT_INSTALL_DIR/.env"
 
