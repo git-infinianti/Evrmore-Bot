@@ -2,7 +2,7 @@
     "prefix": "Evrmore Bot",
     "rpcurl": "https://evr-rpc-testnet.evrmorecoin.org/rpc",
     "network": "testnet",
-    "defitome-url": "",
+    "defitome-url": "https://defitome.com",
     "log": "evr.log",
     "tx-fee-per-kb": 0.01025,
     "format": "%(asctime)-15s - %(message)s",
