@@ -97,6 +97,13 @@ class ClientTests(unittest.TestCase):
         self.reply = (404, {'success': False, 'code': 'not_linked', 'error': 'no'})
         self.assert_error('not_linked')
 
+    def test_an_older_site_without_the_address_is_recognised(self):
+        self.reply = (404, b'<h1>Not Found</h1>')
+        with self.assertRaises(TomeError) as caught:
+            self.client.bitcoin_offers()
+        self.assertEqual(caught.exception.code, 'not_supported')
+        self.assertEqual(self.seen[0][1], '/api/v1/companion/bitcoin-offers/?network=testnet')
+
     def test_bad_answers_and_redirects_become_unavailable(self):
         for reply in ((502, b'<html>'), (200, []), (302, b'')):
             with self.subTest(reply=reply):
@@ -178,6 +185,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             ('not_linked', 'https://tome.example/companion/'),
             ('not_configured', 'bot owner'),
             ('bad_key', 'not answering'),
+            ('not_supported', 'update the site'),
         ):
             with self.subTest(code=code):
                 self.interaction.followup.send.reset_mock()
@@ -209,6 +217,42 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.tome.offers.return_value = {'offers': [], 'total': 0, 'path': '/all/'}
         await discord_bot.swaps_slash.callback(self.interaction)
         self.assertIn('Nothing up for swap', self.sent()['embed'].description)
+
+    def bitcoin_listing(self, *offers, **extra):
+        return {'network': 'testnet', 'total': len(offers), 'offers': list(offers), 'path': '/lightning/', **extra}
+
+    async def bitcoin(self, listing):
+        self.interaction.followup.send.reset_mock()
+        self.tome.bitcoin_offers.return_value = listing
+        await discord_bot.bitcoin_slash.callback(self.interaction)
+        sent = self.sent()
+        self.assertFalse(sent['allowed_mentions'].everyone)
+        self.assertLessEqual(len(sent['embed'].description), 4096)
+        return sent['embed']
+
+    async def test_bitcoin_links_each_offer_and_shows_seller_text_plainly(self):
+        offer = {
+            'asset': 'GOLD', 'price_sats': 2500, 'min_quantity': 1, 'max_quantity': 5, 'seller': '__bob__',
+            'note': '**Hi** @everyone\n[free](https://bad.example)', 'path': '/lightning/abc/',
+        }
+        embed = await self.bitcoin(self.bitcoin_listing(offer, {**offer, 'max_quantity': 1, 'note': ''}))
+        for expected in (
+            '`GOLD` **2,500 sats** each, 1 to 5 at a time', 'each, 1 at a time', r'\_\_bob\_\_', r'\*\*Hi',
+            '[Open to buy](https://tome.example/lightning/abc/)',
+        ):
+            self.assertIn(expected, embed.description)
+        self.assertNotIn('@everyone', embed.description)
+        self.assertNotIn(' [free](', embed.description)
+        self.assertEqual(embed.description.count('Note from the seller'), 1)
+        self.assertIn('never real bitcoin', embed.footer.text)
+
+        many = [{**offer, 'note': '*' * 280}] * 10
+        self.assertIn('of 40.', (await self.bitcoin(self.bitcoin_listing(*many, total=40))).description)
+
+    async def test_bitcoin_with_nothing_for_sale(self):
+        self.assertIn('Nothing is for sale', (await self.bitcoin(self.bitcoin_listing())).description)
+        mainnet = await self.bitcoin(self.bitcoin_listing(network='mainnet'))
+        self.assertIn('test network', mainnet.description)
 
     async def test_news_lists_announcements(self):
         self.tome.announcements.return_value = {

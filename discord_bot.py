@@ -2166,6 +2166,7 @@ TOME_ERRORS = {
         'Your Discord is already linked to a different DeFi Tome account. '
         'Run `/unlink` first, then use a new code.'
     ),
+    'not_supported': 'This DeFi Tome site does not have this yet. Its owner has to update the site first.',
 }
 
 def tome_error_embed(error):
@@ -2257,6 +2258,35 @@ def build_tome_markets_embed(listing):
         lines.append(f'`{market["pair"]}` {price}. [Trade]({tome.link_url(market["path"])})')
     return tome_list_embed('📈 MARKETS', lines, listing['total'], more)
 
+def build_tome_bitcoin_embed(listing):
+    title = '⚡ FOR SALE FOR BITCOIN'
+    more = f'[See all on DeFi Tome]({tome.link_url(listing["path"])})'
+    if listing['network'] != 'testnet':
+        msg = f'Buying with Bitcoin only works on the test network for now. {more}'
+        return embed_message(title, msg, PURPLE)
+    if not listing['offers']:
+        return embed_message(title, f'Nothing is for sale for Bitcoin right now. {more}', PURPLE)
+    lines = []
+    for offer in listing['offers']:
+        fewest, most = offer['min_quantity'], offer['max_quantity']
+        amount = f'{fewest:,}' if fewest == most else f'{fewest:,} to {most:,}'
+        line = (
+            f'`{offer["asset"]}` **{offer["price_sats"]:,} sats** each, {amount} at a time\n'
+            f'Sold by {escape_text(offer["seller"])}'
+        )
+        # One line, so a note cannot look like another offer.
+        note = ' '.join(offer['note'].split())
+        if note:
+            line += f'\nNote from the seller: {escape_text(note)}'
+        lines.append(f'{line}\n[Open to buy]({tome.link_url(offer["path"])})')
+    embed = tome_list_embed(title, lines, listing['total'], more)
+    embed.set_footer(text=(
+        'Open an offer and scan the code there with a Bitcoin Lightning wallet to pay. '
+        'Sats are tiny parts of a bitcoin. This is a test network: use test bitcoin, never real bitcoin. '
+        'Sellers write their own notes, so only pay on the DeFi Tome page.'
+    ))
+    return embed
+
 def format_announcement(item, length):
     """Creators write this text, so none of it may act as Discord formatting."""
     message = item['message']
@@ -2326,9 +2356,9 @@ async def announcement_loop():
         # An error that escapes would end the loop until the next restart.
         logger.exception('Delivering announcements failed')
 
-def format_player_name(name):
-    """Players choose this text, so it may not format the message or ping anyone."""
-    return discord.utils.escape_mentions(discord.utils.escape_markdown(name))
+def escape_text(text):
+    """People choose this text, so it may not format the message or ping anyone."""
+    return discord.utils.escape_mentions(discord.utils.escape_markdown(text))
 
 def build_leaderboard_embed(board, title, closing):
     embed = embed_message(title, closing, GREEN)
@@ -2339,7 +2369,7 @@ def build_leaderboard_embed(board, title, closing):
         lines = []
         for row in board[key]:
             line = (
-                f'{row["place"]}. **{format_player_name(row["name"])}** won {row["won"]} '
+                f'{row["place"]}. **{escape_text(row["name"])}** won {row["won"]} '
                 f'{unit}{"" if row["won"] == 1 else "s"}'
             )
             if row.get('paid_won'):
@@ -2490,6 +2520,16 @@ async def markets_slash(interaction: discord.Interaction):
     if listing is not None:
         await interaction.followup.send(embed=build_tome_markets_embed(listing), ephemeral=True)
 
+@bot.tree.command(name='bitcoin', description='See what you can buy with Bitcoin on DeFi Tome')
+async def bitcoin_slash(interaction: discord.Interaction):
+    listing = await tome_request(interaction, tome.bitcoin_offers)
+    if listing is not None:
+        await interaction.followup.send(
+            embed=build_tome_bitcoin_embed(listing),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
 @bot.tree.command(name='news', description='See news from the creators of what you own on DeFi Tome')
 async def news_slash(interaction: discord.Interaction):
     listing = await tome_request(interaction, tome.announcements, interaction.user.id)
@@ -2534,6 +2574,7 @@ async def info_slash(interaction: discord.Interaction):
         `/tome` - See your DeFi Tome account and top it up
         `/swaps` - See what is up for swap on DeFi Tome
         `/markets` - See DeFi Tome markets
+        `/bitcoin` - See what you can buy with Bitcoin on DeFi Tome
         `/news` - See news from the creators of what you own
         `/leaderboard` - See who wins the most card games on DeFi Tome
         

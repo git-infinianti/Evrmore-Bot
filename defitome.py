@@ -32,6 +32,7 @@ class TomeClient:
     def _request(self, method, path, **kwargs):
         if not self.enabled:
             raise TomeError('not_configured', 'defitome-url or DEFITOME_BOT_KEY is not set')
+        response = None
         try:
             response = requests.request(
                 method,
@@ -44,6 +45,9 @@ class TomeClient:
             )
             body = response.json()
         except (requests.RequestException, ValueError) as exc:
+            # The API's own 404 answers are JSON. Any other one means it has no such address.
+            if response is not None and response.status_code == 404:
+                raise TomeError('not_supported', f'DeFi Tome does not have {path}') from exc
             raise TomeError('unavailable', f'DeFi Tome did not answer: {exc}') from exc
         if not isinstance(body, dict) or not body.get('success'):
             details = body if isinstance(body, dict) else {}
@@ -74,6 +78,9 @@ class TomeClient:
 
     def markets(self):
         return self._get('markets/')
+
+    def bitcoin_offers(self):
+        return self._get('bitcoin-offers/')
 
     def leaderboard(self, period):
         return self._get('leaderboard/', period=period)
