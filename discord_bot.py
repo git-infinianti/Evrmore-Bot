@@ -122,6 +122,13 @@ def init_wallet_db():
             PRIMARY KEY (user_id, account, addr_index, is_change)
         )
     ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS leaderboard_posts (
+            channel_id TEXT,
+            week TEXT,
+            PRIMARY KEY (channel_id, week)
+        )
+    ''')
     conn.commit()
     conn.close()
 
@@ -184,6 +191,10 @@ tome = TomeClient(
     api_url=os.environ.get('DEFITOME_API_URL', ''),
     key=os.environ.get('DEFITOME_BOT_KEY', ''),
     network=NETWORK,
+)
+# Channel for the weekly card game leaderboard. Empty means no weekly post.
+LEADERBOARD_CHANNEL_ID = int(
+    os.environ.get('LEADERBOARD_CHANNEL_ID') or data.get('leaderboard-channel-id') or 0
 )
 
 # ============================================================================
@@ -2231,6 +2242,90 @@ async def announcement_loop():
         # An error that escapes would end the loop until the next restart.
         logger.exception('Delivering announcements failed')
 
+def format_player_name(name):
+    """Players choose this text, so it may not format the message or ping anyone."""
+    return discord.utils.escape_mentions(discord.utils.escape_markdown(name))
+
+def build_leaderboard_embed(board, title, closing):
+    embed = embed_message(title, closing, GREEN)
+    for heading, unit, key in (
+        ('🃏 Against the dealer', 'hand', 'dealer'),
+        ("♠️ Hold'em", 'game', 'holdem'),
+    ):
+        lines = []
+        for row in board[key]:
+            line = (
+                f'{row["place"]}. **{format_player_name(row["name"])}** won {row["won"]} '
+                f'{unit}{"" if row["won"] == 1 else "s"}'
+            )
+            if row.get('paid_won'):
+                line += f' ({row["paid_won"]} paid)'
+            # Embed fields stop at 1024 characters.
+            if len('\n'.join([*lines, line])) > 1024:
+                break
+            lines.append(line)
+        embed.add_field(name=heading, value='\n'.join(lines) or 'No wins yet.', inline=False)
+    return embed
+
+def claim_leaderboard_week(channel_id, week):
+    """Remember that a week is posted. Returns False when it already was."""
+    conn = sqlite3.connect('wallet.db')
+    try:
+        with conn:
+            return conn.execute(
+                'INSERT OR IGNORE INTO leaderboard_posts (channel_id, week) VALUES (?, ?)',
+                (str(channel_id), week),
+            ).rowcount == 1
+    finally:
+        conn.close()
+
+def release_leaderboard_week(channel_id, week):
+    conn = sqlite3.connect('wallet.db')
+    try:
+        with conn:
+            conn.execute(
+                'DELETE FROM leaderboard_posts WHERE channel_id = ? AND week = ?', (str(channel_id), week),
+            )
+    finally:
+        conn.close()
+
+async def post_weekly_leaderboard():
+    """Post last week's winners to the configured channel, once."""
+    board = await asyncio.to_thread(tome.leaderboard, 'last_week')
+    if not board['dealer'] and not board['holdem']:
+        return
+    channel = bot.get_channel(LEADERBOARD_CHANNEL_ID) or await bot.fetch_channel(LEADERBOARD_CHANNEL_ID)
+    week = board['starts_at'][:10]
+    first_day = datetime.fromisoformat(board['starts_at'])
+    embed = build_leaderboard_embed(
+        board,
+        f'🏆 WINNERS OF THE WEEK FROM {first_day:%B} {first_day.day}',
+        f'[See the leaderboard on DeFi Tome]({tome.link_url(board["path"])})',
+    )
+    embed.set_footer(text='Players can hide their name on the Leaderboard page.')
+    # Claim first: if the answer from Discord gets lost, a missing post is better than two.
+    if not claim_leaderboard_week(LEADERBOARD_CHANNEL_ID, week):
+        return
+    try:
+        await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as exc:
+        # Discord refused these for certain, so nothing was posted and it can be tried again.
+        if 400 <= exc.status < 500:
+            release_leaderboard_week(LEADERBOARD_CHANNEL_ID, week)
+        raise
+
+@tasks.loop(hours=1)
+async def leaderboard_loop():
+    try:
+        await post_weekly_leaderboard()
+    except TomeError as exc:
+        logger.warning(f'Could not read the leaderboard ({exc.code}): {exc}')
+    except (discord.HTTPException, aiohttp.ClientError) as exc:
+        logger.warning(f'Could not post the leaderboard to channel {LEADERBOARD_CHANNEL_ID}: {exc}')
+    except Exception:
+        # An error that escapes would end the loop until the next restart.
+        logger.exception('Posting the leaderboard failed')
+
 def tome_list_embed(title, lines, total, more):
     # Embed descriptions stop at 4096 characters; drop whole lines, not half links.
     shown = []
@@ -2317,6 +2412,23 @@ async def news_slash(interaction: discord.Interaction):
     if listing is not None:
         await interaction.followup.send(embed=build_tome_news_embed(listing), ephemeral=True)
 
+@bot.tree.command(name='leaderboard', description='See who wins the most card games on DeFi Tome')
+@app_commands.describe(period='Which wins to count')
+@app_commands.choices(period=[
+    app_commands.Choice(name='This week', value='week'),
+    app_commands.Choice(name='Last week', value='last_week'),
+    app_commands.Choice(name='All time', value='all'),
+])
+async def leaderboard_slash(interaction: discord.Interaction, period: str = 'week'):
+    board = await tome_request(interaction, tome.leaderboard, period)
+    if board is None:
+        return
+    title = {'week': 'THIS WEEK', 'last_week': 'LAST WEEK', 'all': 'ALL TIME'}[period]
+    more = f'[See more on DeFi Tome]({tome.link_url(board["path"])})'
+    await interaction.followup.send(
+        embed=build_leaderboard_embed(board, f'🏆 LEADERBOARD, {title}', more), ephemeral=True,
+    )
+
 @bot.tree.command(name='info', description='Learn about the bot')
 async def info_slash(interaction: discord.Interaction):
     msg = f"""
@@ -2339,6 +2451,7 @@ async def info_slash(interaction: discord.Interaction):
         `/swaps` - See what is up for swap on DeFi Tome
         `/markets` - See DeFi Tome markets
         `/news` - See news from the creators of what you own
+        `/leaderboard` - See who wins the most card games on DeFi Tome
         
         *USE ME AT YOUR OWN RISK*
     """
@@ -2349,6 +2462,8 @@ async def on_ready():
     # on_ready runs again after a reconnect.
     if tome.enabled and not announcement_loop.is_running():
         announcement_loop.start()
+    if tome.enabled and LEADERBOARD_CHANNEL_ID and not leaderboard_loop.is_running():
+        leaderboard_loop.start()
     # Global sync can take time to propagate. Also sync per-guild for immediate updates.
     await bot.tree.sync()
     for guild in bot.guilds:

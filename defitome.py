@@ -75,6 +75,9 @@ class TomeClient:
     def markets(self):
         return self._get('markets/')
 
+    def leaderboard(self, period):
+        return self._get('leaderboard/', period=period)
+
     def announcements(self, discord_user_id):
         return self._get('announcements/', discord_user_id=str(discord_user_id))
 
