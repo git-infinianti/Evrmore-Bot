@@ -182,10 +182,13 @@ The installer auto-detects your OS (Ubuntu/Debian, Arch, SteamOS) and:
 | `/tome` | See your DeFi Tome balance, assets, and open trades, and top up from your Discord wallet |
 | `/swaps` | See what is up for swap |
 | `/markets` | See markets and last prices |
+| `/bitcoin` | See what you can buy with Bitcoin, with a link to each item's page |
 | `/news` | See news from the creators of what you own or follow |
 | `/leaderboard` | See who wins the most card games |
 
 The bot also sends a direct message when an item someone follows on DeFi Tome has news. It checks every two minutes. People choose what to follow on the site.
+
+`/bitcoin` lists items sold for Bitcoin over the Lightning Network, a fast way to pay with Bitcoin. To buy one, open its page and scan the code there with a Lightning wallet. The bot never pays or holds anything. These sales run on the test network only, so pay with test bitcoin. An older DeFi Tome site has to be updated before the command works.
 
 The bot can only read from DeFi Tome. Accepting a swap or spending from a DeFi Tome wallet always happens on the site.
 
