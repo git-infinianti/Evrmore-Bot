@@ -1,139 +1,52 @@
-# Evrmore Bot Configuration Guide
+# Connecting the bot to your node
 
-## Public RPC Endpoints
+The bot works only with an Evrmore node you run. It uses no public server.
 
-The bot now supports public RPC API servers provided by the Evrmore community:
+## Bot settings
 
-- **Testnet**: `https://evr-rpc-testnet.evrmorecoin.org` (port 443)
-- **Mainnet**: `https://evr-rpc-mainnet.evrmorecoin.org` (port 443)
-
-## Configuration Options
-
-### Option 1: Using Public RPC (Recommended for Testing)
-
-Edit `configuration.json`:
-
-```json
-{
-    "host": "https://evr-rpc-testnet.evrmorecoin.org",
-    "port": 443,
-    "network": "testnet",
-    "user": "evrmoreuser",
-    "password": "your-rpc-password"
-}
-```
-
-For mainnet:
-
-```json
-{
-    "host": "https://evr-rpc-mainnet.evrmorecoin.org",
-    "port": 443,
-    "network": "mainnet",
-    "user": "evrmoreuser",
-    "password": "your-rpc-password"
-}
-```
-
-### Option 2: Using Local Node
-
-Edit `configuration.json`:
-
-```json
-{
-    "host": "localhost",
-    "port": 8819,
-    "network": "mainnet",
-    "user": "your-rpc-username",
-    "password": "your-rpc-password"
-}
-```
-
-For testnet with local node:
-
-```json
-{
-    "host": "localhost",
-    "port": 8766,
-    "network": "testnet",
-    "user": "your-rpc-username",
-    "password": "your-rpc-password"
-}
-```
-
-### Option 3: Environment Variables
-
-You can override configuration using environment variables:
+Put these in `.env`:
 
 ```bash
-export RPC_HOST="https://evr-rpc-testnet.evrmorecoin.org"
-export RPC_PORT="443"
-export RPC_USER="evrmoreuser"
-export PASSWORD="your-rpc-password"
+RPC_URL=http://127.0.0.1:18819
+RPC_USER=your-rpc-username
+PASSWORD=your-rpc-password
 ```
 
-## Network Settings
+Use port 8819 on mainnet and 18819 on testnet. If the node runs on another computer, use that
+computer's address instead of `127.0.0.1`.
 
-The `network` field in `configuration.json` determines address derivation:
+The bot takes the node's address from the first of these that is set: `RPC_URL` in `.env`,
+`rpcurl` in `configuration.json`, then a node on its own computer. The address of a public
+Evrmore server counts as not set.
 
-- `"testnet"`: Addresses start with `m` or `n`
-- `"mainnet"`: Addresses start with `E`
+`network` in `configuration.json` must match the node:
 
-**Important**: Make sure the network setting matches your RPC endpoint!
+- `"testnet"`: addresses start with `m` or `n`
+- `"mainnet"`: addresses start with `E`
 
-## Required Fields
+## Node settings
 
-| Field | Description | Default |
-|-------|-------------|---------|
-| `host` | RPC server URL or hostname | `localhost` |
-| `port` | RPC server port | `8819` (mainnet), `8766` (testnet) |
-| `network` | Network type | `testnet` |
-| `user` | RPC username | `evrmoreuser` |
-| `password` | RPC password | (required) |
-| `admin-id` | Your Discord user ID | (required for admin commands) |
-
-## Getting RPC Credentials
-
-### For Public RPC
-Contact the Evrmore community to obtain RPC credentials for the public endpoints.
-
-### For Local Node
-In your `evrmore.conf` file:
+In `evrmore.conf`:
 
 ```
-rpcuser=your-username
-rpcpassword=your-secure-password
 server=1
 txindex=1
+assetindex=1
 addressindex=1
-spentindex=1
+rpcuser=your-rpc-username
+rpcpassword=your-rpc-password
 ```
 
-For testnet, also add:
-```
-testnet=1
-```
+Add `testnet=1` for a testnet node. Turning on an index for an existing node needs one start
+with `-reindex`. If the bot runs on another computer, the node also needs `rpcbind` and an
+`rpcallowip` line with that computer's address. Never open the RPC port to the internet: private
+keys are sent over it when the bot signs.
 
-## Quick Start
+## Check it
 
-1. Edit `configuration.json` with your preferred settings
-2. Set environment variables (optional):
-   ```bash
-   export TOKEN="your-discord-bot-token"
-   export PASSWORD="your-rpc-password"
-   ```
-3. Run the bot:
-   ```bash
-   python3 discord_bot_refactored.py
-   ```
+When the bot starts, it prints one line that says whether the node answers and, if not, what to fix.
 
-## Switching Between Networks
+## Switching networks
 
-To switch from testnet to mainnet:
-
-1. Change `network` to `"mainnet"`
-2. Change `host` to `"https://evr-rpc-mainnet.evrmorecoin.org"` or your mainnet node
-3. Change `port` to `443` (public RPC) or `8819` (local)
-4. Restart the bot
-
-**Warning**: Changing networks will use different HD wallet derivation paths. Existing addresses will not work on the other network.
+Change `network` and `RPC_URL` together, then restart the bot. Each network has its own addresses,
+so coins on one do not appear on the other.

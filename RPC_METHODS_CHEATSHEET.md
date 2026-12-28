@@ -117,12 +117,12 @@
 
 ## 🔌 Usage Examples
 
-### Python (using PublicRpcClient pattern)
+### Python (using NodeClient pattern)
 
 ```python
 from requests import post
 
-class PublicRpcClient:
+class NodeClient:
     def __init__(self, url, timeout=10):
         self.url = url.rstrip('/')
         self.timeout = timeout
@@ -135,7 +135,7 @@ class PublicRpcClient:
             
             payload = {
                 'jsonrpc': '1.0',
-                'id': 'evrmorebot-public-rpc',
+                'id': 'evrmorebot',
                 'method': method_name,
                 'params': params,
             }
@@ -149,7 +149,7 @@ class PublicRpcClient:
         return _call
 
 # Usage
-rpc = PublicRpcClient('https://evr-rpc-mainnet.evrmorecoin.org/rpc')
+rpc = NodeClient('http://user:password@127.0.0.1:8819')
 info = rpc.getblockchaininfo()
 print(info)
 ```
@@ -167,9 +167,7 @@ curl -u username:password \
 
 ## 📝 Notes
 
-1. **Public RPC Endpoints**:
-   - Mainnet: `https://evr-rpc-mainnet.evrmorecoin.org/rpc`
-   - Testnet: `https://evr-rpc-testnet.evrmorecoin.org/rpc`
+1. **Your own node**: the bot uses no public server. The RPC port is 8819 on mainnet and 18819 on testnet.
 
 2. **Total Methods**: 52 whitelisted commands across 8 categories
 
