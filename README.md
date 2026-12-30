@@ -94,9 +94,11 @@ PASSWORD=your_evrmore_rpc_password
 
 1. Pick one random key and set it as `COMPANION_BOT_KEY` in DeFi Tome's `.env` and as `DEFITOME_BOT_KEY` in the bot's `.env`.
 2. Set `defitome-url` in `configuration.json` to the address people use to open DeFi Tome, for example `https://tome.example.com`. Use HTTPS unless both run on the same machine.
-3. Restart both. The bot asks DeFi Tome for the same network it runs on (`network` in `configuration.json`). An admin of the site chooses its network for everyone, and the bot does not follow by itself: after a switch, change `network` and `RPC_URL` to the same network and restart the bot. Until then the DeFi Tome commands say that the networks differ, and announcements wait.
+3. Restart both. The bot then uses the network DeFi Tome is on, whatever `network` in `configuration.json` says. When an admin switches the site, the bot restarts itself on the other network within a minute. Set a node for each network, as shown below.
 
-Members then open **Settings > Discord Companion** on DeFi Tome, get a code, and run `/link` in Discord. If either value is missing, the DeFi Tome commands say the link is off and the rest of the bot works as usual.
+The bot asks the site right before it signs and again right before it sends. It sends nothing when the site is on the other network, does not answer, or does not allow sending there. If the site does not answer when the bot starts, the bot waits for it and stays offline in Discord. The site has to be new enough to answer `/api/v1/companion/network/`.
+
+Members then open **Settings > Discord Companion** on DeFi Tome, get a code, and run `/link` in Discord. If either value is missing, the DeFi Tome commands say the link is off and the rest of the bot works as usual, on the network in `configuration.json`.
 
 To post last week's card game winners in the arcade every Monday, set `leaderboard-channel-id` in `configuration.json`, or `LEADERBOARD_CHANNEL_ID` in `.env`, to a channel the bot can write in. Weeks end on Sunday at midnight UTC. Weeks without a winner are skipped, and players who hid themselves on DeFi Tome are left out. The post names winners by wallet address, never by username. The bot remembers posted weeks in `wallet.db`.
 
@@ -114,11 +116,20 @@ RPC_USER=your-rpc-username
 PASSWORD=your_evrmore_rpc_password
 ```
 
+With DeFi Tome connected, set one node for each network instead. The names are the same as in
+DeFi Tome's `.env`. `RPC_TESTNET_USER`, `RPC_TESTNET_PASSWORD` and their `MAINNET` forms are only
+needed when the two logins differ:
+
+```bash
+RPC_TESTNET_URL=http://127.0.0.1:18819
+RPC_MAINNET_URL=http://127.0.0.1:8819
+```
+
 If the node runs on another computer, put that computer's address in `RPC_URL`. Without `RPC_URL`
 the bot looks for a node on its own computer.
 
 Use the RPC port (8819 on mainnet, 18819 on testnet), not the peer port (8820 or 18820), and set
-`network` in `configuration.json` to the same network. The node needs `addressindex=1`.
+`network` in `configuration.json` to the same network as `RPC_URL`. The node needs `addressindex=1`.
 
 When the bot starts, it prints one line that says whether the node answers. If it does not, the line
 says what to fix. With DeFi Tome connected, a second line says whether the site answers and is on the

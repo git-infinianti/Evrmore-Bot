@@ -19,7 +19,10 @@ The bot takes the node's address from the first of these that is set: `RPC_URL` 
 `rpcurl` in `configuration.json`, then a node on its own computer. The address of a public
 Evrmore server counts as not set.
 
-`network` in `configuration.json` must match the node:
+With DeFi Tome connected, name both nodes with `RPC_TESTNET_URL` and `RPC_MAINNET_URL` instead.
+`RPC_URL` and `rpcurl` count only for the network in `configuration.json`.
+
+`network` in `configuration.json` must match the node in `RPC_URL`:
 
 - `"testnet"`: addresses start with `m` or `n`
 - `"mainnet"`: addresses start with `E`
@@ -48,5 +51,6 @@ When the bot starts, it prints one line that says whether the node answers and, 
 
 ## Switching networks
 
-Change `network` and `RPC_URL` together, then restart the bot. Each network has its own addresses,
+With DeFi Tome connected, the bot follows the site by itself. Otherwise change `network` and
+`RPC_URL` together, then restart the bot. Each network has its own addresses,
 so coins on one do not appear on the other.

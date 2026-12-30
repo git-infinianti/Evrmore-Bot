@@ -207,9 +207,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                     self.interaction.followup.send.reset_mock()
                     await getattr(discord_bot, f'{command}_slash').callback(self.interaction)
                     description = self.sent()['embed'].description
-                    self.assertIn(f'DeFi Tome is on **{site}** now', description)
-                    self.assertIn(f'still set to **{own.title()}**', description)
-                    self.assertIn(f'Evrmore node to {site}, then restart', description)
+                    self.assertIn(f'switched from {own.title()} to **{site}**', description)
                     self.assertNotIn('internal detail', description)
 
     async def test_long_lists_stay_inside_the_discord_limit(self):
@@ -462,7 +460,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
                 await discord_bot.announcement_loop.coro()
                 await discord_bot.leaderboard_loop.coro()
             self.assertEqual(len(logs.records), 1)
-            self.assertIn('DeFi Tome is on Mainnet, but this bot is set to Testnet', logs.output[0])
+            self.assertIn('DeFi Tome is on Mainnet, but this bot is on Testnet', logs.output[0])
             self.assertIsNone(logs.records[0].exc_info)
             self.assertEqual(self.tome.deliveries.call_count, 3)
 
@@ -481,7 +479,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(discord_bot, 'NETWORK', 'mainnet'):
             for error, expected in (
                 (None, 'DeFi Tome OK'),
-                (TomeError('other_network', 'x'), 'DeFi Tome is on Testnet, but this bot is set to Mainnet'),
+                (TomeError('other_network', 'x'), 'DeFi Tome is on Testnet, but this bot is on Mainnet'),
                 (TomeError('bad_key', 'wrong key'), 'DeFi Tome problem (bad_key): wrong key'),
             ):
                 with self.subTest(expected=expected), self.assertLogs(discord_bot.logger) as logs:

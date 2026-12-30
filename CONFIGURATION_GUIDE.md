@@ -51,7 +51,7 @@ Main configuration file with the following structure:
 #### Network Setting (NEW)
 - **Default:** `"testnet"`
 - **Options:** `"testnet"` or `"mainnet"`
-- **Description:** Determines which network the HD wallet derives addresses for
+- **Description:** Determines which network the HD wallet derives addresses for. With DeFi Tome connected, the bot uses the site's network instead
 
 ```json
 "network": "testnet"
