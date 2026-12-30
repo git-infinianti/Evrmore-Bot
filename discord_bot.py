@@ -2169,6 +2169,10 @@ TOME_ERRORS = {
     'not_supported': 'This DeFi Tome site does not have this yet. Its owner has to update the site first.',
 }
 
+def tome_networks():
+    """The network DeFi Tome is on and the one this bot is set to, when they differ."""
+    return ('Testnet', 'Mainnet') if NETWORK == 'mainnet' else ('Mainnet', 'Testnet')
+
 def tome_error_embed(error):
     if error.code == 'not_linked':
         msg = (
@@ -2177,6 +2181,18 @@ def tome_error_embed(error):
             '2. Come back and run `/link` with it.'
         )
         return embed_message('🔗 LINK YOUR ACCOUNT', msg, PURPLE)
+    if error.code == 'other_network':
+        site, own = tome_networks()
+        about = {'Mainnet': 'where coins are real', 'Testnet': 'where coins are free and only for testing'}
+        msg = (
+            f'DeFi Tome is on **{site}** now, {about[site]}. '
+            f'This bot is still set to **{own}**, {about[own]}. '
+            'They can only work together on the same network.\n\n'
+            'You did nothing wrong, and your coins are not affected. '
+            f'Whoever runs this bot has to change its network setting and its Evrmore node to {site}, '
+            'then restart it.'
+        )
+        return embed_message('🔀 DIFFERENT NETWORKS', msg, PURPLE)
     msg = TOME_ERRORS.get(error.code, 'DeFi Tome is not answering right now. Try again in a moment.')
     return embed_message('⚠️ DEFI TOME', msg, RED)
 
@@ -2190,6 +2206,32 @@ async def tome_request(interaction, method, *args):
         logger.warning(f'DeFi Tome request failed ({exc.code}): {exc}')
         await interaction.followup.send(embed=tome_error_embed(exc), ephemeral=True)
         return None
+
+tome_on_other_network = False
+
+def tome_network_report():
+    site, own = tome_networks()
+    return (
+        f'DeFi Tome is on {site}, but this bot is set to {own}. Set network in configuration.json '
+        f'to {site.lower()}, point RPC_URL at a {site} node, and restart the bot.'
+    )
+
+async def poll_tome(method, *args):
+    """Call DeFi Tome in the background. Returns None while it is on the other network, logged once."""
+    global tome_on_other_network
+    try:
+        answer = await asyncio.to_thread(method, *args)
+    except TomeError as exc:
+        if exc.code != 'other_network':
+            raise
+        if not tome_on_other_network:
+            tome_on_other_network = True
+            logger.warning(tome_network_report())
+        return None
+    if tome_on_other_network:
+        tome_on_other_network = False
+        logger.info('DeFi Tome is on the same network as this bot again.')
+    return answer
 
 def build_tome_account_embed(account):
     network = account['network'].capitalize()
@@ -2262,7 +2304,8 @@ def build_tome_bitcoin_embed(listing):
     title = '⚡ FOR SALE FOR BITCOIN'
     more = f'[See all on DeFi Tome]({tome.link_url(listing["path"])})'
     if listing['network'] != 'testnet':
-        msg = f'Buying with Bitcoin only works on the test network for now. {more}'
+        # The site closes this page on the main network, so there is nothing to link to.
+        msg = 'Buying with Bitcoin only works on the test network for now.'
         return embed_message(title, msg, PURPLE)
     if not listing['offers']:
         return embed_message(title, f'Nothing is for sale for Bitcoin right now. {more}', PURPLE)
@@ -2328,9 +2371,11 @@ def build_announcement_embed(item):
 
 async def deliver_announcements():
     """Send waiting announcements to the people who follow them on DeFi Tome."""
-    waiting = (await asyncio.to_thread(tome.deliveries))['deliveries']
+    waiting = await poll_tome(tome.deliveries)
+    if waiting is None:
+        return
     postponed = set()
-    for delivery in waiting:
+    for delivery in waiting['deliveries']:
         user_id, item = delivery['discord_user_id'], delivery['announcement']
         # Keep the order: a person's next message waits until the failed one got through.
         if user_id in postponed:
@@ -2405,8 +2450,8 @@ def release_leaderboard_week(channel_id, week):
 
 async def post_weekly_leaderboard():
     """Post last week's winners to the configured channel, once."""
-    board = await asyncio.to_thread(tome.leaderboard, 'last_week')
-    if not board['dealer'] and not board['holdem']:
+    board = await poll_tome(tome.leaderboard, 'last_week')
+    if board is None or not board['dealer'] and not board['holdem']:
         return
     channel = bot.get_channel(LEADERBOARD_CHANNEL_ID) or await bot.fetch_channel(LEADERBOARD_CHANNEL_ID)
     week = board['starts_at'][:10]
@@ -2547,6 +2592,11 @@ async def leaderboard_slash(interaction: discord.Interaction, period: str = 'wee
     board = await tome_request(interaction, tome.leaderboard, period)
     if board is None:
         return
+    if board.get('network') == 'mainnet':
+        # The site closes the card games and their pages on the main network.
+        msg = 'The card games only run on the test network, and DeFi Tome is on Mainnet now.'
+        await interaction.followup.send(embed=embed_message('🏆 LEADERBOARD', msg, PURPLE), ephemeral=True)
+        return
     title = {'week': 'THIS WEEK', 'last_week': 'LAST WEEK', 'all': 'ALL TIME'}[period]
     more = f'[See more on DeFi Tome]({tome.link_url(board["path"])})'
     await interaction.followup.send(
@@ -2590,6 +2640,19 @@ def check_node():
     except (NodeError, RpcError) as exc:
         return False, f'Evrmore node problem: {exc}'
 
+async def check_tome():
+    """Say at startup whether DeFi Tome answers and is on the network of this bot."""
+    try:
+        if await poll_tome(tome.markets) is None:
+            return f'DeFi Tome problem: {tome_network_report()}'
+    except TomeError as exc:
+        report = f'DeFi Tome problem ({exc.code}): {exc}'
+        logger.error(report)
+        return report
+    report = f'DeFi Tome OK: {tome.url} is on the same network as this bot ({NETWORK})'
+    logger.info(report)
+    return report
+
 node_checked = False
 
 @bot.event
@@ -2600,6 +2663,8 @@ async def on_ready():
         ok, report = await asyncio.to_thread(check_node)
         logger.log(logging.INFO if ok else logging.ERROR, report)
         print(report)
+        if tome.enabled:
+            print(await check_tome())
     # on_ready runs again after a reconnect.
     if tome.enabled and not announcement_loop.is_running():
         announcement_loop.start()

@@ -94,7 +94,7 @@ PASSWORD=your_evrmore_rpc_password
 
 1. Pick one random key and set it as `COMPANION_BOT_KEY` in DeFi Tome's `.env` and as `DEFITOME_BOT_KEY` in the bot's `.env`.
 2. Set `defitome-url` in `configuration.json` to the address people use to open DeFi Tome, for example `https://tome.example.com`. Use HTTPS unless both run on the same machine.
-3. Restart both. The bot asks DeFi Tome for the same network it runs on (`network` in `configuration.json`).
+3. Restart both. The bot asks DeFi Tome for the same network it runs on (`network` in `configuration.json`). An admin of the site chooses its network for everyone, and the bot does not follow by itself: after a switch, change `network` and `RPC_URL` to the same network and restart the bot. Until then the DeFi Tome commands say that the networks differ, and announcements wait.
 
 Members then open **Settings > Discord Companion** on DeFi Tome, get a code, and run `/link` in Discord. If either value is missing, the DeFi Tome commands say the link is off and the rest of the bot works as usual.
 
@@ -121,7 +121,8 @@ Use the RPC port (8819 on mainnet, 18819 on testnet), not the peer port (8820 or
 `network` in `configuration.json` to the same network. The node needs `addressindex=1`.
 
 When the bot starts, it prints one line that says whether the node answers. If it does not, the line
-says what to fix. Later failures go to the log file (`evr.log`) with the HTTP status and the reason.
+says what to fix. With DeFi Tome connected, a second line says whether the site answers and is on the
+same network. Later failures go to the log file (`evr.log`) with the HTTP status and the reason.
 
 ### Run it with DeFi Tome
 
@@ -184,7 +185,7 @@ The installer auto-detects your OS (Ubuntu/Debian, Arch, SteamOS) and:
 | `/markets` | See markets and last prices |
 | `/bitcoin` | See what you can buy with Bitcoin, with a link to each item's page |
 | `/news` | See news from the creators of what you own or follow |
-| `/leaderboard` | See who wins the most card games |
+| `/leaderboard` | See who wins the most card games, which run on the test network only |
 
 The bot also sends a direct message when an item someone follows on DeFi Tome has news. It checks every two minutes. People choose what to follow on the site.
 

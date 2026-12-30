@@ -195,6 +195,23 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(expected, description)
                 self.assertNotIn('internal detail', description)
 
+    async def test_other_network_says_which_is_which_in_every_command(self):
+        error = TomeError('other_network', 'internal detail')
+        for command, method in (
+            ('tome', 'account'), ('swaps', 'offers'), ('markets', 'markets'), ('bitcoin', 'bitcoin_offers'),
+            ('news', 'announcements'), ('leaderboard', 'leaderboard'),
+        ):
+            getattr(self.tome, method).side_effect = error
+            for own, site in (('testnet', 'Mainnet'), ('mainnet', 'Testnet')):
+                with self.subTest(command=command, own=own), patch.object(discord_bot, 'NETWORK', own):
+                    self.interaction.followup.send.reset_mock()
+                    await getattr(discord_bot, f'{command}_slash').callback(self.interaction)
+                    description = self.sent()['embed'].description
+                    self.assertIn(f'DeFi Tome is on **{site}** now', description)
+                    self.assertIn(f'still set to **{own.title()}**', description)
+                    self.assertIn(f'Evrmore node to {site}, then restart', description)
+                    self.assertNotIn('internal detail', description)
+
     async def test_long_lists_stay_inside_the_discord_limit(self):
         offer = {
             'offer_token': 'A' * 200, 'offer_amount': '1', 'request_token': 'B' * 200,
@@ -253,6 +270,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Nothing is for sale', (await self.bitcoin(self.bitcoin_listing())).description)
         mainnet = await self.bitcoin(self.bitcoin_listing(network='mainnet'))
         self.assertIn('test network', mainnet.description)
+        self.assertNotIn('https://', mainnet.description)
 
     async def test_news_lists_announcements(self):
         self.tome.announcements.return_value = {
@@ -285,7 +303,10 @@ class LeaderboardTests(unittest.IsolatedAsyncioTestCase):
         self.channel = Mock(send=AsyncMock())
         self.bot = Mock()
         self.bot.get_channel.return_value = self.channel
-        for name, value in (('tome', self.tome), ('bot', self.bot), ('LEADERBOARD_CHANNEL_ID', 77)):
+        for name, value in (
+            ('tome', self.tome), ('bot', self.bot), ('LEADERBOARD_CHANNEL_ID', 77),
+            ('tome_on_other_network', False),
+        ):
             patcher = patch.object(discord_bot, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -305,6 +326,16 @@ class LeaderboardTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(r'\_\_bob\_\_', holdem)
         self.assertIn('won 3 games (2 paid)', holdem)
         self.assertIn('https://tome.example/casino/leaderboard/', sent['embed'].description)
+
+    async def test_command_does_not_link_the_closed_games_on_mainnet(self):
+        self.tome.leaderboard.return_value = {**self.BOARD, 'network': 'mainnet', 'dealer': [], 'holdem': []}
+        interaction = Mock()
+        interaction.response.is_done.return_value = True
+        interaction.followup.send = AsyncMock()
+        await discord_bot.leaderboard_slash.callback(interaction)
+        description = interaction.followup.send.await_args.kwargs['embed'].description
+        self.assertIn('test network', description)
+        self.assertNotIn('https://', description)
 
     async def test_each_week_is_posted_once(self):
         for _ in range(2):
@@ -350,7 +381,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.users = {}
         self.bot = Mock()
         self.bot.get_user.side_effect = self.users.get
-        for name, value in (('tome', self.tome), ('bot', self.bot)):
+        for name, value in (('tome', self.tome), ('bot', self.bot), ('tome_on_other_network', False)):
             patcher = patch.object(discord_bot, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -390,6 +421,42 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         for error in (TomeError('unavailable', 'down'), KeyError('deliveries')):
             self.tome.deliveries.side_effect = error
             await discord_bot.announcement_loop.coro()
+
+    async def test_loops_log_another_network_once_and_go_on_when_it_matches(self):
+        self.queue(('1', 5))
+        error = TomeError('other_network', 'DeFi Tome is on Mainnet now.')
+        self.tome.deliveries.side_effect = self.tome.leaderboard.side_effect = error
+        with patch.object(discord_bot, 'NETWORK', 'testnet'), self.assertLogs(discord_bot.logger) as logs:
+            for _ in range(3):
+                await discord_bot.announcement_loop.coro()
+                await discord_bot.leaderboard_loop.coro()
+            self.assertEqual(len(logs.records), 1)
+            self.assertIn('DeFi Tome is on Mainnet, but this bot is set to Testnet', logs.output[0])
+            self.assertIsNone(logs.records[0].exc_info)
+            self.assertEqual(self.tome.deliveries.call_count, 3)
+
+            self.tome.deliveries.side_effect = None
+            await discord_bot.announcement_loop.coro()
+            self.assertEqual(self.acknowledged(), [('1', 5)])
+            self.assertEqual(len(logs.records), 2)
+
+            # A later switch is logged again.
+            self.tome.deliveries.side_effect = error
+            await discord_bot.announcement_loop.coro()
+            self.assertEqual(len(logs.records), 3)
+
+    async def test_startup_check_reports_the_connection(self):
+        self.tome.url = 'https://tome.example'
+        with patch.object(discord_bot, 'NETWORK', 'mainnet'):
+            for error, expected in (
+                (None, 'DeFi Tome OK'),
+                (TomeError('other_network', 'x'), 'DeFi Tome is on Testnet, but this bot is set to Mainnet'),
+                (TomeError('bad_key', 'wrong key'), 'DeFi Tome problem (bad_key): wrong key'),
+            ):
+                with self.subTest(expected=expected), self.assertLogs(discord_bot.logger) as logs:
+                    self.tome.markets.side_effect = error
+                    self.assertIn(expected, await discord_bot.check_tome())
+                    self.assertEqual(len(logs.records), 1)
 
     def test_longest_announcement_fits_in_one_message(self):
         item = {**ANNOUNCEMENT, 'title': '*' * 120, 'message': '*' * 2000, 'link': 'https://' + 'a' * 492}
