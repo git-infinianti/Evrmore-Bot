@@ -60,6 +60,13 @@ class TomeClient:
     def _get(self, path, **params):
         return self._request('GET', path, params={'network': self.network, **params})
 
+    def site_network(self):
+        """The network DeFi Tome is on, and whether its operator allows sending there."""
+        body = self._request('GET', 'network/')
+        if body.get('network') not in ('testnet', 'mainnet') or not isinstance(body.get('can_send'), bool):
+            raise TomeError('unavailable', 'DeFi Tome did not say which network it is on')
+        return body['network'], body['can_send']
+
     def link(self, code, discord_user_id, discord_username):
         return self._request('POST', 'link/', json={
             'code': code,

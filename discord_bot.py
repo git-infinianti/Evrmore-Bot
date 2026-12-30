@@ -6,7 +6,9 @@ import sqlite3
 import hashlib
 import struct
 import re
+import sys
 import threading
+import time
 from urllib.parse import urlsplit
 from typing import Dict, List, Optional, Set
 from json import load
@@ -25,7 +27,7 @@ from hdwallet.mnemonics import BIP39Mnemonic
 from hdwallet.derivations import BIP44Derivation, CHANGES
 from collections import OrderedDict
 from defitome import TomeClient, TomeError
-from evrnode import NodeClient, NodeError, RpcError
+from evrnode import SETUP, NodeClient, NodeError, RpcError
 
 # ============================================================================
 # CONFIGURATION & LOGGING
@@ -49,7 +51,39 @@ BOTUUIDS = data['bot-uuids']
 
 LOG_FILE = data['log']
 PERMISSIONS = data['permissions-integer']
-NETWORK = data.get('network', 'testnet').lower()
+CONFIGURED_NETWORK = data.get('network', 'testnet').lower()
+
+# DeFi Tome companion API. Stays off until both the URL and the key are set.
+tome = TomeClient(
+    url=os.environ.get('DEFITOME_URL') or data.get('defitome-url', ''),
+    api_url=os.environ.get('DEFITOME_API_URL', ''),
+    key=os.environ.get('DEFITOME_BOT_KEY', ''),
+    network=CONFIGURED_NETWORK,
+)
+NETWORK_RETRY_SECONDS = 15
+
+def choose_network(site, configured):
+    """The network DeFi Tome is on. Without DeFi Tome, the one in configuration.json.
+
+    Waits until the site answers: a guess could show or send real coins as if they were test coins.
+    """
+    reported = None
+    while site.enabled:
+        try:
+            return site.site_network()[0]
+        except TomeError as exc:
+            if exc.code != reported:
+                reported = exc.code
+                hint = ' Update DeFi Tome first.' if exc.code == 'not_supported' else ''
+                print(f'Waiting for DeFi Tome to say which network it is on ({exc.code}): {exc}.{hint}', flush=True)
+            time.sleep(NETWORK_RETRY_SECONDS)
+    return configured
+
+# One network for as long as the bot runs, so nothing started on one can finish on the other.
+# When the site switches, the bot restarts (network_loop).
+NETWORK = tome.network = choose_network(tome, CONFIGURED_NETWORK)
+if NETWORK not in ('testnet', 'mainnet'):
+    sys.exit(f'network in configuration.json must be testnet or mainnet, not {NETWORK}')
 ALLOW_MENTIONS = data.get('allow_mentions', True)  # Configurable mention support
 TXFEE = Decimal('0.01')
 TXFEE_PER_KB_FLOOR = Decimal(str(data.get('tx-fee-per-kb', '0')))
@@ -200,20 +234,57 @@ def choose_rpc_url(env_url, config, network):
             return url
     return f"http://127.0.0.1:{LOCAL_RPC_PORTS.get(network, LOCAL_RPC_PORTS['testnet'])}"
 
-RPC_URL = choose_rpc_url(os.environ.get('RPC_URL'), data, NETWORK)
-RPC_USER = os.environ.get('RPC_USER')
-rpc = NodeClient(url=RPC_URL, timeout=30, user=RPC_USER, password=PASSWORD)
+def node_settings(env, config, network, configured):
+    """Address and login of the node for a network.
+
+    RPC_TESTNET_* and RPC_MAINNET_* name one node each, as in DeFi Tome's .env. RPC_URL and rpcurl
+    are for the network in configuration.json only. A login of its own is optional.
+    """
+    prefix = f'RPC_{network.upper()}_'
+    own = network == configured
+    url = choose_rpc_url(
+        env.get(f'{prefix}URL') or (env.get('RPC_URL') if own else None), config if own else {}, network,
+    )
+    return {
+        'url': url,
+        'user': env.get(f'{prefix}USER') or env.get('RPC_USER'),
+        'password': env.get(f'{prefix}PASSWORD') or env.get('PASSWORD'),
+    }
+
+rpc = NodeClient(timeout=30, **node_settings(os.environ, data, NETWORK, CONFIGURED_NETWORK))
 
 # Sends run in threads. One at a time, so that two sends never pick the same coins.
 SEND_LOCK = threading.Lock()
 
-# DeFi Tome companion API. Stays off until both the URL and the key are set.
-tome = TomeClient(
-    url=os.environ.get('DEFITOME_URL') or data.get('defitome-url', ''),
-    api_url=os.environ.get('DEFITOME_API_URL', ''),
-    key=os.environ.get('DEFITOME_BOT_KEY', ''),
-    network=NETWORK,
-)
+def check_can_send():
+    """Raise NodeError unless the site is still on this network and allows sending, and the node is on it too."""
+    if tome.enabled:
+        try:
+            network, can_send = tome.site_network()
+        except TomeError as exc:
+            raise NodeError(
+                f'Nothing was sent, because DeFi Tome did not say which network it is on ({exc.code}): {exc}',
+                "I can't reach DeFi Tome to check which network it is on, so I sent nothing. "
+                'Try again in a few minutes.',
+            ) from None
+        if network != NETWORK:
+            raise NodeError(
+                f'Nothing was sent, because DeFi Tome is on {network} now',
+                f'DeFi Tome just switched to {network.title()}, so I sent nothing. '
+                "I'm restarting to follow it. Try again in a minute.",
+            )
+        if not can_send:
+            raise NodeError(
+                f'Nothing was sent, because DeFi Tome does not allow sending on {NETWORK}',
+                f'Sending on {NETWORK.title()} is switched off on DeFi Tome right now, so I sent nothing.',
+            )
+    chain = rpc.getblockchaininfo().get('chain')
+    if (NETWORK == 'mainnet') != (chain == 'main'):
+        raise NodeError(
+            f'{rpc.address} is on the network "{chain}", but this bot is on {NETWORK}. Check the RPC settings.', SETUP,
+        )
+    return True
+
 # Channel for the weekly arcade leaderboard. Empty means no weekly post.
 LEADERBOARD_CHANNEL_ID = int(
     os.environ.get('LEADERBOARD_CHANNEL_ID') or data.get('leaderboard-channel-id') or 0
@@ -537,6 +608,7 @@ def estimate_fee_for_raw_tx(raw_tx_hex, input_count, conf_target=2, fee_per_kb_f
 
 def sign_raw_transaction(raw_tx_hex, wif_keys):
     """Sign raw transaction with provided WIF keys"""
+    check_can_send()
     try:
         signed = rpc.signrawtransaction(raw_tx_hex, [], wif_keys, 'ALL')
     except RpcError:
@@ -592,6 +664,8 @@ def broadcast_transaction(signed_hex, diagnostic_context=None):
         # Otherwise only skip when the precheck endpoint itself is unavailable.
         logger.warning(f'Mempool test skipped: {e}')
     
+    # Last moment to notice that an admin switched the site to the other network.
+    check_can_send()
     try:
         return rpc.sendrawtransaction(signed_hex)
     except NodeError as exc:
@@ -991,6 +1065,15 @@ bot = commands.Bot(command_prefix=commands.when_mentioned, intents=intents, tree
 # ============================================================================
 # HELPER FUNCTIONS
 # ============================================================================
+
+NETWORK_NOTE = {
+    'mainnet': 'Mainnet: these coins are real.',
+    'testnet': 'Testnet: free coins, only for testing.',
+}
+
+def network_embed(name, value, color):
+    """An embed about coins, which says whether they are real."""
+    return embed_message(name, value, color).set_footer(text=NETWORK_NOTE[NETWORK])
 
 def embed_message(name, value, color):
     """Create Discord embed"""
@@ -1493,7 +1576,7 @@ async def menu_slash(interaction: discord.Interaction):
                 if total_balance is None:
                     return
                 msg = f'{user.mention}, your vault is sitting at **{total_balance} $EVR**. Not bad.'
-                await interaction.followup.send(embed=embed_message('💰 BALANCE', msg, GREEN), ephemeral=True)
+                await interaction.followup.send(embed=network_embed('💰 BALANCE', msg, GREEN), ephemeral=True)
             except Exception as e:
                 logger.error(f'Balance check error: {e}', exc_info=True)
                 msg = 'Something glitched in the vault. Try again in a moment!'
@@ -1537,7 +1620,7 @@ async def menu_slash(interaction: discord.Interaction):
             embed = discord.Embed(color=PURPLE)
             embed.add_field(name='📥 DEPOSIT ADDRESS', value=f'`{address}`', inline=False)
             embed.set_image(url=QR(address))
-            embed.set_footer(text=address)
+            embed.set_footer(text=f'{address}\n{NETWORK_NOTE[NETWORK]}')
             await interaction.response.send_message(content=msg, embed=embed, ephemeral=True)
 
         @discord.ui.button(label='Transactions', emoji='📜', style=discord.ButtonStyle.secondary)
@@ -1576,7 +1659,7 @@ async def deposit_slash(interaction: discord.Interaction):
     embed = discord.Embed(color=PURPLE)
     embed.add_field(name='📥 DEPOSIT ADDRESS', value=f'`{address}`', inline=False)
     embed.set_image(url=QR(address))
-    embed.set_footer(text=address)
+    embed.set_footer(text=f'{address}\n{NETWORK_NOTE[NETWORK]}')
     await interaction.response.send_message(content=msg, embed=embed, ephemeral=True)
 
 @bot.tree.command(name='backup', description='Get your wallet backup phrase (KEEP THIS SECRET!)')
@@ -1655,7 +1738,7 @@ class SendEvrModal(Modal, title='Send EVR'):
             logger.info(f'{user.name}#{user.id} sent {amount} EVR to {to_address} TX: {txid}')
             recipient_display = f'`{to_address}`'
             msg = f'{user.mention} just sent `{amount}` $EVR to {recipient_display}.\nTXID: `{txid}`'
-            await interaction.followup.send(embed=embed_message('💸 SEND COMPLETE', msg, GREEN), ephemeral=True)
+            await interaction.followup.send(embed=network_embed('💸 SEND COMPLETE', msg, GREEN), ephemeral=True)
         except Exception as e:
             logger.error(f'Send error: {e}', exc_info=True)
             msg = f'Something snapped: {str(e)}'
@@ -1722,7 +1805,7 @@ class SendEvrToUserModal(Modal, title='Send EVR to User'):
             txid = result['txid']
             logger.info(f'{user.name}#{user.id} sent {amount} EVR to {to_address} TX: {txid}')
             msg = f"{user.mention} just sent `{amount}` $EVR to {self.recipient_display}.\nTXID: `{txid}`"
-            await interaction.followup.send(embed=embed_message('💸 SEND COMPLETE', msg, GREEN), ephemeral=True)
+            await interaction.followup.send(embed=network_embed('💸 SEND COMPLETE', msg, GREEN), ephemeral=True)
         except Exception as e:
             logger.error(f'Send error: {e}', exc_info=True)
             msg = f'Something snapped: {str(e)}'
@@ -1877,7 +1960,7 @@ class SendAssetModal(Modal, title='Send Asset'):
         logger.info(f'{user.name}#{user.id} sent {amount_decimal} {self.asset_name} to {to_address} TX: {txid}')
         recipient_display = f'`{to_address}`'
         msg = f'{user.mention} just sent `{amount_decimal}` `{self.asset_name}` to {recipient_display}.\nTXID: `{txid}`'
-        await interaction.followup.send(embed=embed_message('✅ ASSET SEND COMPLETE', msg, GREEN), ephemeral=True)
+        await interaction.followup.send(embed=network_embed('✅ ASSET SEND COMPLETE', msg, GREEN), ephemeral=True)
 
 class SendAssetToUserModal(Modal, title='Send Asset to User'):
     def __init__(self, owner_id, asset_name, recipient_display, destination_address):
@@ -1988,7 +2071,7 @@ class SendAssetToUserModal(Modal, title='Send Asset to User'):
 
         logger.info(f'{user.name}#{user.id} sent {amount_decimal} {self.asset_name} to {to_address} TX: {txid}')
         msg = f'{user.mention} just sent `{amount_decimal}` `{self.asset_name}` to {self.recipient_display}.\nTXID: `{txid}`'
-        await interaction.followup.send(embed=embed_message('✅ ASSET SEND COMPLETE', msg, GREEN), ephemeral=True)
+        await interaction.followup.send(embed=network_embed('✅ ASSET SEND COMPLETE', msg, GREEN), ephemeral=True)
 
 class SendAssetUserSelect(discord.ui.UserSelect):
     def __init__(self, owner_id, asset_name):
@@ -2138,6 +2221,9 @@ async def send_slash(interaction: discord.Interaction):
         return
 
     try:
+        # Said here, so that nobody fills in a form for nothing.
+        if await node_request(interaction, check_can_send) is None:
+            return
         wallet = HDWalletManager(user.id)
         addresses = wallet.get_all_addresses()
         primary = wallet.get_address()
@@ -2157,7 +2243,7 @@ async def send_slash(interaction: discord.Interaction):
             ),
             color=PURPLE,
         )
-        intro.set_footer(text='EVR and Asset buttons open forms for destination and amount.')
+        intro.set_footer(text=f'{NETWORK_NOTE[NETWORK]}\nEVR and Asset buttons open forms for destination and amount.')
 
         await interaction.followup.send(embed=intro, view=SendMenuView(user.id), ephemeral=True)
     except Exception as e:
@@ -2174,6 +2260,33 @@ async def send_slash(interaction: discord.Interaction):
 # ============================================================================
 # DEFI TOME COMPANION
 # ============================================================================
+
+restart_wanted = False
+
+async def follow_site_network():
+    """Stop the bot when the site is on the other network. main() then starts it again on that one."""
+    global restart_wanted
+    network, _can_send = await asyncio.to_thread(tome.site_network)
+    if network == NETWORK or restart_wanted:
+        return
+    restart_wanted = True
+    print(f'DeFi Tome switched from {NETWORK} to {network}. Restarting to follow it.', flush=True)
+    logger.info(f'Restarting, because DeFi Tome switched from {NETWORK} to {network}')
+    # Let a send that already passed its checks finish and tell its sender. New ones are refused.
+    await asyncio.to_thread(send_one_at_a_time, lambda: None)
+    await asyncio.sleep(2)
+    await bot.close()
+
+@tasks.loop(seconds=NETWORK_RETRY_SECONDS)
+async def network_loop():
+    try:
+        await follow_site_network()
+    except TomeError as exc:
+        # Sends check for themselves, so until the site answers nothing can go wrong.
+        logger.warning(f'Could not ask DeFi Tome for its network ({exc.code}): {exc}')
+    except Exception:
+        # An error that escapes would end the loop until the next restart.
+        logger.exception('Following the network of DeFi Tome failed')
 
 TOME_ERRORS = {
     'not_configured': 'DeFi Tome is not hooked up to this bot yet. The bot owner has to switch it on.',
@@ -2201,14 +2314,11 @@ def tome_error_embed(error):
         site, own = tome_networks()
         about = {'Mainnet': 'where coins are real', 'Testnet': 'where coins are free and only for testing'}
         msg = (
-            f'DeFi Tome is on **{site}** now, {about[site]}. '
-            f'This bot is still set to **{own}**, {about[own]}. '
-            'They can only work together on the same network.\n\n'
-            'You did nothing wrong, and your coins are not affected. '
-            f'Whoever runs this bot has to change its network setting and its Evrmore node to {site}, '
-            'then restart it.'
+            f'DeFi Tome just switched from {own} to **{site}**, {about[site]}. '
+            "I'm restarting to follow it. Try again in a minute.\n\n"
+            f'Your coins on {own} are not affected.'
         )
-        return embed_message('🔀 DIFFERENT NETWORKS', msg, PURPLE)
+        return embed_message('🔀 SWITCHING NETWORKS', msg, PURPLE)
     msg = TOME_ERRORS.get(error.code, 'DeFi Tome is not answering right now. Try again in a moment.')
     return embed_message('⚠️ DEFI TOME', msg, RED)
 
@@ -2227,10 +2337,7 @@ tome_on_other_network = False
 
 def tome_network_report():
     site, own = tome_networks()
-    return (
-        f'DeFi Tome is on {site}, but this bot is set to {own}. Set network in configuration.json '
-        f'to {site.lower()}, point RPC_URL at a {site} node, and restart the bot.'
-    )
+    return f'DeFi Tome is on {site}, but this bot is on {own}. It restarts by itself to follow.'
 
 async def poll_tome(method, *args):
     """Call DeFi Tome in the background. Returns None while it is on the other network, logged once."""
@@ -2686,6 +2793,8 @@ async def on_ready():
         if tome.enabled:
             print(await check_tome())
     # on_ready runs again after a reconnect.
+    if tome.enabled and not network_loop.is_running():
+        network_loop.start()
     if tome.enabled and not announcement_loop.is_running():
         announcement_loop.start()
     if tome.enabled and LEADERBOARD_CHANNEL_ID and not leaderboard_loop.is_running():
@@ -2721,6 +2830,9 @@ async def on_app_command_error(interaction: discord.Interaction, error: app_comm
 
 def main():
     bot.run(TOKEN)
+    if restart_wanted:
+        # The same process with the same settings, so start.sh, stop.sh and Docker notice nothing.
+        os.execv(sys.executable, [sys.executable, *sys.argv])
 
 if __name__ == '__main__':
     main()
