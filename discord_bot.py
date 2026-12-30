@@ -2294,11 +2294,13 @@ def build_tome_offers_embed(listing):
         return embed_message('🤝 SWAPS', f'Nothing up for swap right now. {more}', PURPLE)
     lines = []
     for offer in offers:
-        expires = int(datetime.fromisoformat(offer['expires_at']).timestamp())
+        ends = 'Stays until it is taken down'
+        if offer['expires_at']:
+            ends = f"Ends <t:{int(datetime.fromisoformat(offer['expires_at']).timestamp())}:R>"
         lines.append(
             f'**{offer["offer_amount"]}** `{offer["offer_token"]}` for '
             f'**{offer["request_amount"]}** `{offer["request_token"]}`\n'
-            f'Ends <t:{expires}:R>. [View swap]({tome.link_url(offer["path"])})'
+            f'{ends}. [View swap]({tome.link_url(offer["path"])})'
         )
     return tome_list_embed('🤝 SWAPS', lines, listing['total'], more)
 
