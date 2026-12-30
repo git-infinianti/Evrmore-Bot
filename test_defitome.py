@@ -146,7 +146,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         await discord_bot.tome_slash.callback(self.interaction)
         sent = self.sent()
         text = str(sent['embed'].to_dict())
-        for expected in ('12.5 EVR', '`GOLD` 100', 'and 2 more', 'https://tome.example/wallet/portfolio/'):
+        for expected in ('12.5 EVR', '`GOLD` (Main) 100', 'and 2 more', 'https://tome.example/wallet/portfolio/'):
             self.assertIn(expected, text)
 
         await sent['view'].top_up.callback(self.interaction)
@@ -245,6 +245,36 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         await discord_bot.swaps_slash.callback(self.interaction)
         self.assertIn('Nothing up for swap', self.sent()['embed'].description)
 
+    async def test_long_names_are_short_and_carry_their_type(self):
+        self.tome.markets.return_value = {'total': 3, 'path': '/m/', 'markets': [
+            {'pair': pair, 'quote_token': quote, 'last_price': '2', 'path': '/m/x/'}
+            for pair, quote in (
+                ('TOME0808/SUB/TOME0808/DEFITOME', 'TOME0808/DEFITOME'), ('OTHER/SUB/EVR', 'EVR'), ('KURO/EVR', 'EVR'),
+            )
+        ]}
+        await discord_bot.markets_slash.callback(self.interaction)
+        description = self.sent()['embed'].description
+        for expected in (
+            '`SUB/DEFITOME` (Sub / Sub, in TOME0808) **2** `DEFITOME`', '`SUB/EVR` (Sub, in OTHER) **2** `EVR`',
+            '`KURO/EVR` (Main) **2** `EVR`',
+        ):
+            self.assertIn(expected, description)
+
+    def test_every_kind_of_name(self):
+        for full, expected in {
+            'EVR': '`EVR`', 'GOLD': '`GOLD` (Main)', 'A.B/C/SUB': '`SUB` (Sub)', 'ART/CATS#Tabby': '`Tabby` (Unique)',
+            'GALLERY#1': '`GALLERY #1` (Unique)', 'TOME~NEWS': '`NEWS` (Channel)', '$EQUITY': '`EQUITY` (Restricted)',
+            'TOME/SUB!': '`SUB` (Control)', '#KYC': '`KYC` (Tag)', '#KYC/#US': '`US` (Sub tag)',
+        }.items():
+            self.assertEqual(discord_bot.asset_labeler([full])(full), expected)
+
+    async def test_the_full_name_stays_where_an_asset_is_sent(self):
+        view = discord_bot.SendAssetSelectView(1, {'TOME/SUB': 120, 'OTHER/SUB': 7, 'GOLD': 1})
+        options = {option.value: option for option in view.children[0].options}
+        self.assertEqual(options['TOME/SUB'].label, 'SUB (Sub, in TOME)')
+        self.assertIn('Full name: TOME/SUB', options['TOME/SUB'].description)
+        self.assertEqual((options['GOLD'].label, options['GOLD'].description), ('GOLD (Main)', 'Balance: 1.00000000'))
+
     def bitcoin_listing(self, *offers, **extra):
         return {'network': 'testnet', 'total': len(offers), 'offers': list(offers), 'path': '/lightning/', **extra}
 
@@ -264,7 +294,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         }
         embed = await self.bitcoin(self.bitcoin_listing(offer, {**offer, 'max_quantity': 1, 'note': ''}))
         for expected in (
-            '`GOLD` **2,500 sats** each, 1 to 5 at a time', 'each, 1 at a time', r'\_\_bob\_\_', r'\*\*Hi',
+            '`GOLD` (Main) **2,500 sats** each, 1 to 5 at a time', 'each, 1 at a time', r'\_\_bob\_\_', r'\*\*Hi',
             '[Open to buy](https://tome.example/lightning/abc/)',
         ):
             self.assertIn(expected, embed.description)
