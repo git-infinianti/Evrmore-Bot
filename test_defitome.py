@@ -267,7 +267,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
 
 class LeaderboardTests(unittest.IsolatedAsyncioTestCase):
     BOARD = {
-        'period': 'last_week', 'starts_at': '2026-12-14T00:00:00+00:00', 'path': '/casino/leaderboard/',
+        'period': 'last_week', 'starts_at': '2026-12-14T00:00:00+00:00', 'path': '/arcade/leaderboard/',
         'dealer': [{'place': 1, 'name': '@everyone', 'won': 1, 'played': 4}],
         'holdem': [{'place': 1, 'name': '__bob__', 'won': 3, 'paid_won': 2, 'played': 5}],
     }
@@ -304,7 +304,7 @@ class LeaderboardTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('hands', dealer)
         self.assertIn(r'\_\_bob\_\_', holdem)
         self.assertIn('won 3 games (2 paid)', holdem)
-        self.assertIn('https://tome.example/casino/leaderboard/', sent['embed'].description)
+        self.assertIn('https://tome.example/arcade/leaderboard/', sent['embed'].description)
 
     async def test_each_week_is_posted_once(self):
         for _ in range(2):
