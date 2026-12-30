@@ -2423,7 +2423,8 @@ def escape_text(text):
     """People choose this text, so it may not format the message or ping anyone."""
     return discord.utils.escape_mentions(discord.utils.escape_markdown(text))
 
-def build_leaderboard_embed(board, title, closing):
+def build_leaderboard_embed(board, title, closing, by_address=False):
+    """by_address: name players by wallet address, never by username. For posts that everyone can read."""
     embed = embed_message(title, closing, GREEN)
     for heading, unit, key in (
         ('🃏 Against the dealer', 'hand', 'dealer'),
@@ -2431,8 +2432,13 @@ def build_leaderboard_embed(board, title, closing):
     ):
         lines = []
         for row in board[key]:
+            if by_address:
+                # An older DeFi Tome sends no address. The username must not stand in for it.
+                who = f'`{row["address"]}`' if row.get('address') else 'A player'
+            else:
+                who = f'**{escape_text(row["name"])}**'
             line = (
-                f'{row["place"]}. **{escape_text(row["name"])}** won {row["won"]} '
+                f'{row["place"]}. {who} won {row["won"]} '
                 f'{unit}{"" if row["won"] == 1 else "s"}'
             )
             if row.get('paid_won'):
@@ -2478,8 +2484,9 @@ async def post_weekly_leaderboard():
         board,
         f'🕹️ ARCADE WINNERS OF THE WEEK FROM {first_day:%B} {first_day.day}',
         f'[See the leaderboard in the DeFi Tome arcade]({tome.link_url(board["path"])})',
+        by_address=True,
     )
-    embed.set_footer(text='Players can hide their name on the Leaderboard page.')
+    embed.set_footer(text='Players can leave this list on the Leaderboard page.')
     # Claim first: if the answer from Discord gets lost, a missing post is better than two.
     if not claim_leaderboard_week(LEADERBOARD_CHANNEL_ID, week):
         return
