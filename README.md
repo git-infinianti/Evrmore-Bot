@@ -102,6 +102,8 @@ Members then open **Settings > Discord Companion** on DeFi Tome, get a code, and
 
 To post last week's card game winners in the arcade every Monday, set `leaderboard-channel-id` in `configuration.json`, or `LEADERBOARD_CHANNEL_ID` in `.env`, to a channel the bot can write in. Weeks end on Sunday at midnight UTC. Weeks without a winner are skipped, and players who hid themselves on DeFi Tome are left out. The post names winners by wallet address, never by username. The bot remembers posted weeks in `wallet.db`.
 
+A server can also give a role to people with a DeFi Tome account. The bot tells Discord what such a role can ask for each time it starts. See DeFi Tome's [guide](https://github.com/git-infinianti/DeFi-Tome/blob/main/.github/docs/DISCORD_COMPANION.md#linked-roles) for the rest.
+
 Set `DEFITOME_API_URL` in `.env` if the bot reaches DeFi Tome at another address than people do.
 
 ### Connect your own node (required)
@@ -274,6 +276,7 @@ The bot uses a single [Evrmore RPC](https://evrmore.com) connection and manages 
 - **This is a custodial wallet.** The bot's node holds the private keys. Users trust the operator.
 - The default transaction fee is `0.01 $EVR`. This covers on-chain fees and is collected by the house account.
 - Deposits are intended for active use — not long-term storage (recommended range: 1–100,000 $EVR).
+- The bot does not read or log what people write in servers. The log file holds Discord IDs, sends and errors.
 - Commands are restricted to explicitly configured channel IDs. Attempts in other channels are silently rejected with an ephemeral response.
 - The RPC password is loaded exclusively from the `.env` file and never logged or embedded in code.
 - Always triple-check destination addresses before withdrawing. Transactions are irreversible.

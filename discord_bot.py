@@ -1073,6 +1073,8 @@ class ChannelLockedTree(app_commands.CommandTree):
         return False
 
 intents = discord.Intents.all()
+# Everything works with slash commands, so what people write is none of the bot's business.
+intents.message_content = False
 bot = commands.Bot(command_prefix=commands.when_mentioned, intents=intents, tree_cls=ChannelLockedTree)
 
 # ============================================================================
@@ -2857,6 +2859,33 @@ async def check_tome():
     logger.info(report)
     return report
 
+# What a server can ask for before it gives someone a role. DeFi Tome sends these facts about a
+# person under the same keys (User/social_views.py there).
+ROLE_FACTS = [
+    {
+        'type': 7,  # yes or no
+        'key': 'email_confirmed',
+        'name': 'Email confirmed',
+        'description': 'Has a DeFi Tome account with a confirmed email address',
+    },
+    {
+        'type': 6,  # a date, compared as at least so many days ago
+        'key': 'member_since',
+        'name': 'Days on DeFi Tome',
+        'description': 'Days since the DeFi Tome account was opened',
+    },
+]
+
+async def register_role_facts():
+    """Tell Discord which facts exist. Without this, a role can't ask for a DeFi Tome account."""
+    route = discord.http.Route(
+        'PUT', '/applications/{application_id}/role-connections/metadata', application_id=bot.application_id,
+    )
+    try:
+        await bot.http.request(route, json=ROLE_FACTS)
+    except (discord.HTTPException, aiohttp.ClientError) as exc:
+        logger.warning(f'Discord did not take the facts for linked roles: {exc}')
+
 node_checked = False
 
 @bot.event
@@ -2869,6 +2898,7 @@ async def on_ready():
         print(report)
         if tome.enabled:
             print(await check_tome())
+            await register_role_facts()
     # on_ready runs again after a reconnect.
     if tome.enabled and not network_loop.is_running():
         network_loop.start()
@@ -2885,12 +2915,7 @@ async def on_ready():
 
 @bot.event
 async def on_message(message):
-    if message is None:
-        return
-    user = message.author
-    uuid = user.id
-    msg = message.content
-    logger.info(f'{uuid}: {msg}')
+    """Ignore messages. The site's privacy policy says that the bot does not keep them."""
 
 @bot.tree.error
 async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):

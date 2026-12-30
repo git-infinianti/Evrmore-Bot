@@ -104,7 +104,7 @@ conn.close()
 ### "Improper token has been passed"
 - Check that TOKEN in `.env` is valid
 - Ensure bot is invited to your Discord server
-- Verify bot permissions (Message Content Intent enabled)
+- Verify bot permissions (Presence and Server Members Intents enabled; Message Content is not needed)
 
 ### "Connection refused" to RPC
 - Verify evrmore node is running
