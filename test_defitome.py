@@ -268,9 +268,16 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_bitcoin_with_nothing_for_sale(self):
         self.assertIn('Nothing is for sale', (await self.bitcoin(self.bitcoin_listing())).description)
-        mainnet = await self.bitcoin(self.bitcoin_listing(network='mainnet'))
-        self.assertIn('test network', mainnet.description)
-        self.assertNotIn('https://', mainnet.description)
+
+    async def test_real_bitcoin_is_named(self):
+        offer = {
+            'asset': 'GOLD', 'price_sats': 2500, 'min_quantity': 1, 'max_quantity': 1, 'seller': 'bob', 'note': '',
+            'path': '/lightning/abc/',
+        }
+        embed = await self.bitcoin(self.bitcoin_listing(offer, network='mainnet'))
+        self.assertIn('`GOLD`', embed.description)
+        self.assertIn('This is real bitcoin', embed.footer.text)
+        self.assertNotIn('test', embed.footer.text)
 
     async def test_news_lists_announcements(self):
         self.tome.announcements.return_value = {

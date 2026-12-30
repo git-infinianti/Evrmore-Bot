@@ -189,7 +189,7 @@ The installer auto-detects your OS (Ubuntu/Debian, Arch, SteamOS) and:
 
 The bot also sends a direct message when an item someone follows on DeFi Tome has news. It checks every two minutes. People choose what to follow on the site.
 
-`/bitcoin` lists items sold for Bitcoin over the Lightning Network, a fast way to pay with Bitcoin. To buy one, open its page and scan the code there with a Lightning wallet. The bot never pays or holds anything. These sales run on the test network only, so pay with test bitcoin. An older DeFi Tome site has to be updated before the command works.
+`/bitcoin` lists items sold for Bitcoin over the Lightning Network, a fast way to pay with Bitcoin. To buy one, open its page and scan the code there with a Lightning wallet. The bot never pays or holds anything. On the main network this is real bitcoin, and on the test network it is test bitcoin. An older DeFi Tome site has to be updated before the command works.
 
 The bot can only read from DeFi Tome. Accepting a swap or spending from a DeFi Tome wallet always happens on the site.
 

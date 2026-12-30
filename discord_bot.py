@@ -2319,10 +2319,6 @@ def build_tome_markets_embed(listing):
 def build_tome_bitcoin_embed(listing):
     title = '⚡ FOR SALE FOR BITCOIN'
     more = f'[See all on DeFi Tome]({tome.link_url(listing["path"])})'
-    if listing['network'] != 'testnet':
-        # The site closes this page on the main network, so there is nothing to link to.
-        msg = 'Buying with Bitcoin only works on the test network for now.'
-        return embed_message(title, msg, PURPLE)
     if not listing['offers']:
         return embed_message(title, f'Nothing is for sale for Bitcoin right now. {more}', PURPLE)
     lines = []
@@ -2339,9 +2335,13 @@ def build_tome_bitcoin_embed(listing):
             line += f'\nNote from the seller: {escape_text(note)}'
         lines.append(f'{line}\n[Open to buy]({tome.link_url(offer["path"])})')
     embed = tome_list_embed(title, lines, listing['total'], more)
+    kind = (
+        'This is real bitcoin, and a payment cannot be undone. ' if listing['network'] == 'mainnet'
+        else 'This is a test network: use test bitcoin, never real bitcoin. '
+    )
     embed.set_footer(text=(
         'Open an offer and scan the code there with a Bitcoin Lightning wallet to pay. '
-        'Sats are tiny parts of a bitcoin. This is a test network: use test bitcoin, never real bitcoin. '
+        f'Sats are tiny parts of a bitcoin. {kind}'
         'Sellers write their own notes, so only pay on the DeFi Tome page.'
     ))
     return embed
