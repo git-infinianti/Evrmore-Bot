@@ -60,6 +60,38 @@ class BalanceTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'rpc unavailable'):
                 discord_bot.get_address_balance('address')
 
+    def test_asset_names_keep_the_letters_of_a_unique_tag(self):
+        for typed, expected in {
+            'art/cats#Tabby': 'ART/CATS#Tabby', 'tome~News': 'TOME~News', ' token ': 'TOKEN', '#kyc/#us': '#KYC/#US',
+            '$equity': '$EQUITY', 'token!': 'TOKEN!', None: '',
+        }.items():
+            self.assertEqual(discord_bot.normalize_asset_name(typed), expected)
+
+    def test_sending_a_unique_asset_uses_its_exact_name(self):
+        mock_rpc = Mock()
+        mock_rpc.getassetdata.return_value = {'units': 0}
+        mock_rpc.createrawtransaction.return_value = '00' * 200
+        utxos = [
+            {'txid': 'a' * 64, 'outputIndex': 0, 'assetName': 'ART#TABBY', 'satoshis': 1},
+            {'txid': 'b' * 64, 'outputIndex': 1, 'assetName': 'ART#Tabby', 'satoshis': 1},
+        ]
+        with patch.object(discord_bot, 'rpc', mock_rpc), \
+                patch.object(discord_bot, 'get_address_utxos', return_value=utxos) as get_utxos, \
+                patch.object(discord_bot, '_asset_utxo_evr_sats', return_value=100000000), \
+                patch.object(discord_bot, 'get_network_fee_rate', return_value=Decimal('0.01')), \
+                patch.object(discord_bot, 'sign_raw_transaction', return_value='signed'), \
+                patch.object(discord_bot, 'broadcast_transaction', return_value='txid'):
+            result = discord_bot.create_and_send_asset_raw(
+                ['from'], 'change', 'evr-change', 'to', 'ART#Tabby', Decimal('1'), ['key'],
+            )
+        self.assertEqual(result['txid'], 'txid')
+        mock_rpc.getassetdata.assert_called_with('ART#Tabby')
+        get_utxos.assert_called_once_with('from', asset_name='ART#Tabby')
+        inputs, outputs = mock_rpc.createrawtransaction.call_args.args
+        self.assertEqual([each['txid'] for each in inputs], ['b' * 64])
+        self.assertEqual(outputs['to'], {'transfer': {'ART#Tabby': 1.0}})
+        self.assertEqual(discord_bot.SendAssetSelectView(1, {'ART#Tabby': 1}).children[0].options[0].value, 'ART#Tabby')
+
     def test_asset_balance_falls_back_for_only_failed_addresses(self):
         mock_rpc = Mock()
         mock_rpc.listassetbalancesbyaddress.side_effect = [

@@ -490,6 +490,19 @@ def call_with_addresses(method, request_obj):
             # Evrmore nodes reject the list form, so the first error is the real one.
             raise exc from None
 
+def normalize_asset_name(value):
+    """The name as the chain spells it, the same as in DeFi Tome.
+
+    Names are upper case, but the tag of a unique asset (ROOT#tag) or message channel (ROOT~tag)
+    is case-sensitive: ROOT#abc and ROOT#ABC are different assets.
+    """
+    name = str(value or '').strip()
+    for marker in ('#', '~'):
+        root, _, tag = name.partition(marker)
+        if root and tag:
+            return f'{root.upper()}{marker}{tag}'
+    return name.upper()
+
 def get_address_utxos(address, asset_name=None):
     """Get UTXOs for an address"""
     request_obj = {'addresses': [address]}
@@ -785,9 +798,9 @@ def _asset_utxo_display_amount(utxo, asset_name, asset_units):
                         continue
                     script = out.get('scriptPubKey', {})
                     asset_obj = script.get('asset', {})
-                    decoded_name = str(asset_obj.get('name', '')).upper()
+                    decoded_name = normalize_asset_name(asset_obj.get('name'))
                     decoded_amount = asset_obj.get('amount')
-                    if decoded_name == str(asset_name).upper() and decoded_amount is not None:
+                    if decoded_name == normalize_asset_name(asset_name) and decoded_amount is not None:
                         return Decimal(str(decoded_amount))
         except NodeError:
             raise
@@ -831,14 +844,14 @@ def _asset_utxo_evr_sats(utxo):
 
 def select_asset_inputs(addresses, asset_name, required_amount, locktime=0):
     """Select asset UTXOs for the requested display-unit quantity."""
-    target_asset = str(asset_name).upper()
+    target_asset = normalize_asset_name(asset_name)
     asset_units = get_asset_units(target_asset)
     gathered = []
 
     for address in addresses:
         utxos = get_address_utxos(address, asset_name=target_asset)
         for utxo in utxos:
-            name = str(utxo.get('assetName', '')).upper()
+            name = normalize_asset_name(utxo.get('assetName'))
             if name != target_asset:
                 continue
             txid = utxo.get('txid')
@@ -908,7 +921,7 @@ def select_evr_inputs_from_addresses(addresses, required_satoshis, excluded_outp
 
 def get_asset_units(asset_name):
     """Get asset precision (units) from chain metadata."""
-    data = rpc.getassetdata(str(asset_name).upper())
+    data = rpc.getassetdata(normalize_asset_name(asset_name))
     if not isinstance(data, dict):
         raise Exception(f'Invalid getassetdata response for {asset_name}')
     units = int(data.get('units', 0))
@@ -926,7 +939,7 @@ def normalize_asset_amount(asset_name, amount_decimal):
 
 def create_and_send_asset_raw(from_addresses, asset_change_address, evr_change_address, to_address, asset_name, amount_decimal, wif_keys):
     """Create, sign, and broadcast an asset transfer using raw-transaction RPC only."""
-    normalized_asset = str(asset_name).strip().upper()
+    normalized_asset = normalize_asset_name(asset_name)
     amount_normalized = normalize_asset_amount(normalized_asset, amount_decimal)
     if amount_normalized <= 0:
         raise Exception('Asset amount must be greater than zero')
@@ -1923,7 +1936,7 @@ class SendAssetModal(Modal, title='Send Asset'):
     def __init__(self, owner_id, asset_name):
         super().__init__()
         self.owner_id = int(owner_id)
-        self.asset_name = str(asset_name).strip().upper()
+        self.asset_name = normalize_asset_name(asset_name)
 
     async def on_submit(self, interaction: discord.Interaction):
         user = interaction.user
@@ -2021,7 +2034,7 @@ class SendAssetToUserModal(Modal, title='Send Asset to User'):
     def __init__(self, owner_id, asset_name, recipient_display, destination_address):
         super().__init__()
         self.owner_id = int(owner_id)
-        self.asset_name = str(asset_name).strip().upper()
+        self.asset_name = normalize_asset_name(asset_name)
         self.recipient_display = str(recipient_display)
         self.destination_address = str(destination_address).strip()
 
@@ -2131,7 +2144,7 @@ class SendAssetToUserModal(Modal, title='Send Asset to User'):
 class SendAssetUserSelect(discord.ui.UserSelect):
     def __init__(self, owner_id, asset_name):
         self.owner_id = int(owner_id)
-        self.asset_name = str(asset_name).strip().upper()
+        self.asset_name = normalize_asset_name(asset_name)
         super().__init__(placeholder='Choose a user to send this asset to...', min_values=1, max_values=1)
 
     async def callback(self, interaction: discord.Interaction):
@@ -2159,7 +2172,7 @@ class SendAssetRecipientView(View):
     def __init__(self, owner_id, asset_name):
         super().__init__(timeout=300)
         self.owner_id = int(owner_id)
-        self.asset_name = str(asset_name).strip().upper()
+        self.asset_name = normalize_asset_name(asset_name)
         self.add_item(SendAssetUserSelect(owner_id, asset_name))
 
     @discord.ui.button(label='Use Address Instead', emoji='🏷️', style=discord.ButtonStyle.secondary)
