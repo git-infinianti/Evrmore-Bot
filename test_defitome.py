@@ -366,6 +366,18 @@ class LeaderboardTests(unittest.IsolatedAsyncioTestCase):
         await discord_bot.post_weekly_leaderboard()
         self.assertEqual(self.channel.send.await_count, 2)
 
+    async def test_the_weekly_post_names_players_by_wallet_address(self):
+        self.tome.leaderboard.return_value = {
+            **self.BOARD, 'dealer': [{**self.BOARD['dealer'][0], 'address': 'mfWxJ45yp2SFn7UciZyNpvDKrzbhyfKrY8'}],
+        }
+        await discord_bot.post_weekly_leaderboard()
+        dealer, holdem = (field.value for field in self.channel.send.await_args.kwargs['embed'].fields)
+        self.assertIn('1. `mfWxJ45yp2SFn7UciZyNpvDKrzbhyfKrY8` won 1 hand', dealer)
+        self.assertNotIn('everyone', dealer)
+        # A DeFi Tome from before this sends no address.
+        self.assertIn('1. A player won 3 games', holdem)
+        self.assertNotIn('bob', holdem)
+
     async def test_refused_posts_are_retried_and_uncertain_ones_are_not(self):
         for status, attempts in ((403, 2), (503, 1)):
             with self.subTest(status=status):

@@ -98,7 +98,7 @@ PASSWORD=your_evrmore_rpc_password
 
 Members then open **Settings > Discord Companion** on DeFi Tome, get a code, and run `/link` in Discord. If either value is missing, the DeFi Tome commands say the link is off and the rest of the bot works as usual.
 
-To post last week's card game winners in the arcade every Monday, set `leaderboard-channel-id` in `configuration.json`, or `LEADERBOARD_CHANNEL_ID` in `.env`, to a channel the bot can write in. Weeks end on Sunday at midnight UTC. Weeks without a winner are skipped, and players who hid their name on DeFi Tome are left out. The bot remembers posted weeks in `wallet.db`.
+To post last week's card game winners in the arcade every Monday, set `leaderboard-channel-id` in `configuration.json`, or `LEADERBOARD_CHANNEL_ID` in `.env`, to a channel the bot can write in. Weeks end on Sunday at midnight UTC. Weeks without a winner are skipped, and players who hid themselves on DeFi Tome are left out. The post names winners by wallet address, never by username. The bot remembers posted weeks in `wallet.db`.
 
 Set `DEFITOME_API_URL` in `.env` if the bot reaches DeFi Tome at another address than people do.
 
