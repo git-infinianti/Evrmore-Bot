@@ -1603,8 +1603,9 @@ async def menu_slash(interaction: discord.Interaction):
             
             if non_evr_assets and len(non_evr_assets) > 0:
                 embeds = []
+                label = asset_labeler(non_evr_assets)
                 for asset, balance in non_evr_assets.items():
-                    msg = f'`{asset}` — **{balance}**'
+                    msg = f'{label(asset)} — **{balance}**'
                     embeds.append(embed_message('🎒 ASSET VAULT', msg, GREEN))
                 # Discord takes at most ten embeds in a message.
                 for start in range(0, len(embeds), 10):
@@ -1851,6 +1852,60 @@ class SendEvrRecipientView(View):
             return
         await interaction.response.send_modal(SendEvrModal(self.owner_id))
 
+# Names of assets. TOME0808/SUB is shown as SUB with its type beside it, the same as on DeFi Tome.
+# Only for display: sending and links always use the full name.
+def read_asset_name(full):
+    """The short name, the type and what the asset belongs to. EVR has no type."""
+    full = str(full or '').strip()
+    *above, last = full.rstrip('!').split('/')
+    last = last.lstrip('$#')
+    sign = '#' if '#' in last else '~'
+    owner, _, tag = last.partition(sign)
+    if full.upper() == 'EVR':
+        kind = ''
+    elif full.endswith('!'):
+        kind = 'Control'
+    elif full.startswith('$'):
+        kind = 'Restricted'
+    elif full.startswith('#'):
+        kind = 'Sub tag' if above else 'Tag'
+    elif tag:
+        kind = 'Channel' if sign == '~' else 'Unique'
+    else:
+        kind = 'Sub' if above else 'Main'
+    name = last
+    if tag:
+        above.append(owner)
+        # GALLERY#1 would only leave "1", which says nothing.
+        name = tag if any(letter.isalpha() for letter in tag) else f'{owner} #{tag}'
+    return name, kind, ' › '.join(part.lstrip('$#') for part in above)
+
+def asset_labeler(shown=()):
+    """A function that writes asset names for one message.
+
+    shown: every full name in that message. Two different assets can share a short name, and then
+    each also says what it belongs to.
+    """
+    short_names = [read_asset_name(full)[0] for full in {*shown}]
+
+    def label(*names, code=True):
+        """One name, or the two names of a market."""
+        parts = [read_asset_name(full) for full in names]
+        places = [(name, f'in {under}') for name, _, under in parts if under and short_names.count(name) > 1]
+        if len({place for _, place in places}) > 1:
+            notes = [f'{name} {place}' for name, place in places]
+        else:
+            notes = [place for _, place in places[:1]]
+        about = ', '.join(filter(None, [' / '.join(kind for _, kind, _ in parts if kind), *notes]))
+        text = '/'.join(name for name, _, _ in parts)
+        return (f'`{text}`' if code else text) + (f' ({about})' if about else '')
+
+    return label
+
+def full_name_note(full):
+    """The full name, for where people send something. Empty when the short name is all there is."""
+    return '' if read_asset_name(full)[0] == full else f'\nFull name: `{full}`'
+
 class SendAssetModal(Modal, title='Send Asset'):
     destination = TextInput(
         label='Destination Address',
@@ -1920,7 +1975,7 @@ class SendAssetModal(Modal, title='Send Asset'):
             return
         available = Decimal(str(balances.get(self.asset_name, Decimal('0'))))
         if available < amount_decimal:
-            msg = f'Insufficient {self.asset_name} balance. Need {amount_decimal}, have {available}.'
+            msg = f'Insufficient {asset_labeler()(self.asset_name)} balance. Need {amount_decimal}, have {available}.'
             await interaction.followup.send(embed=embed_message('ERROR', msg, RED), ephemeral=True)
             return
 
@@ -1959,7 +2014,7 @@ class SendAssetModal(Modal, title='Send Asset'):
 
         logger.info(f'{user.name}#{user.id} sent {amount_decimal} {self.asset_name} to {to_address} TX: {txid}')
         recipient_display = f'`{to_address}`'
-        msg = f'{user.mention} just sent `{amount_decimal}` `{self.asset_name}` to {recipient_display}.\nTXID: `{txid}`'
+        msg = f'{user.mention} just sent `{amount_decimal}` {asset_labeler()(self.asset_name)} to {recipient_display}.{full_name_note(self.asset_name)}\nTXID: `{txid}`'
         await interaction.followup.send(embed=network_embed('✅ ASSET SEND COMPLETE', msg, GREEN), ephemeral=True)
 
 class SendAssetToUserModal(Modal, title='Send Asset to User'):
@@ -2032,7 +2087,7 @@ class SendAssetToUserModal(Modal, title='Send Asset to User'):
             return
         available = Decimal(str(balances.get(self.asset_name, Decimal('0'))))
         if available < amount_decimal:
-            msg = f'Insufficient {self.asset_name} balance. Need {amount_decimal}, have {available}.'
+            msg = f'Insufficient {asset_labeler()(self.asset_name)} balance. Need {amount_decimal}, have {available}.'
             await interaction.followup.send(embed=embed_message('ERROR', msg, RED), ephemeral=True)
             return
 
@@ -2070,7 +2125,7 @@ class SendAssetToUserModal(Modal, title='Send Asset to User'):
             return
 
         logger.info(f'{user.name}#{user.id} sent {amount_decimal} {self.asset_name} to {to_address} TX: {txid}')
-        msg = f'{user.mention} just sent `{amount_decimal}` `{self.asset_name}` to {self.recipient_display}.\nTXID: `{txid}`'
+        msg = f'{user.mention} just sent `{amount_decimal}` {asset_labeler()(self.asset_name)} to {self.recipient_display}.{full_name_note(self.asset_name)}\nTXID: `{txid}`'
         await interaction.followup.send(embed=network_embed('✅ ASSET SEND COMPLETE', msg, GREEN), ephemeral=True)
 
 class SendAssetUserSelect(discord.ui.UserSelect):
@@ -2120,11 +2175,12 @@ class SendAssetSelect(discord.ui.Select):
         self.owner_id = int(owner_id)
         sorted_assets = sorted(asset_balances.items(), key=lambda item: item[0])
         options = []
+        label = asset_labeler(asset_balances)
         for asset_name, balance in sorted_assets[:25]:
             balance_str = str(Decimal(str(balance)).quantize(Decimal('0.00000001'), rounding=ROUND_DOWN))
             options.append(discord.SelectOption(
-                label=asset_name,
-                description=f'Balance: {balance_str}',
+                label=label(asset_name, code=False)[:100],
+                description=(f'Balance: {balance_str}' + full_name_note(asset_name).replace('\n', '. ').replace('`', ''))[:100],
                 value=asset_name,
             ))
 
@@ -2141,7 +2197,7 @@ class SendAssetSelect(discord.ui.Select):
             await interaction.response.send_message(embed=embed_message('🔒 ACCESS DENIED', msg, RED), ephemeral=True)
             return
         asset_name = self.values[0]
-        msg = f'Pick a recipient for {asset_name}, or choose address mode.'
+        msg = f'Pick a recipient for {asset_labeler()(asset_name)}, or choose address mode.{full_name_note(asset_name)}'
         await interaction.response.send_message(
             embed=embed_message('🧪 SEND ASSET', msg, PURPLE),
             view=SendAssetRecipientView(self.owner_id, asset_name),
@@ -2376,7 +2432,8 @@ def build_tome_account_embed(account):
     embed.add_field(name='💰 Balance', value=balance, inline=False)
 
     if account['assets']:
-        lines = [f'`{asset["symbol"]}` {asset["quantity"]}' for asset in account['assets']]
+        label = asset_labeler(asset['symbol'] for asset in account['assets'])
+        lines = [f'{label(asset["symbol"])} {asset["quantity"]}' for asset in account['assets']]
         hidden = account['asset_count'] - len(lines)
         if hidden > 0:
             lines.append(f'and {hidden} more')
@@ -2399,14 +2456,15 @@ def build_tome_offers_embed(listing):
     more = f'[See all on DeFi Tome]({tome.link_url(listing["path"])})'
     if not offers:
         return embed_message('🤝 SWAPS', f'Nothing up for swap right now. {more}', PURPLE)
+    label = asset_labeler(offer[side] for offer in offers for side in ('offer_token', 'request_token'))
     lines = []
     for offer in offers:
         ends = 'Stays until it is taken down'
         if offer['expires_at']:
             ends = f"Ends <t:{int(datetime.fromisoformat(offer['expires_at']).timestamp())}:R>"
         lines.append(
-            f'**{offer["offer_amount"]}** `{offer["offer_token"]}` for '
-            f'**{offer["request_amount"]}** `{offer["request_token"]}`\n'
+            f'**{offer["offer_amount"]}** {label(offer["offer_token"])} for '
+            f'**{offer["request_amount"]}** {label(offer["request_token"])}\n'
             f'{ends}. [View swap]({tome.link_url(offer["path"])})'
         )
     return tome_list_embed('🤝 SWAPS', lines, listing['total'], more)
@@ -2416,13 +2474,16 @@ def build_tome_markets_embed(listing):
     more = f'[See all on DeFi Tome]({tome.link_url(listing["path"])})'
     if not markets:
         return embed_message('📈 MARKETS', f'No markets are open yet. {more}', PURPLE)
+    # A sub asset has a / in its name too, so only the known second name says where the pair splits.
+    pairs = [(market['pair'][:-len(market['quote_token']) - 1], market['quote_token']) for market in markets]
+    label = asset_labeler(name for pair in pairs for name in pair)
     lines = []
-    for market in markets:
+    for market, pair in zip(markets, pairs):
         price = (
-            f'**{market["last_price"]}** `{market["quote_token"]}`'
+            f'**{market["last_price"]}** `{read_asset_name(market["quote_token"])[0]}`'
             if market['last_price'] else 'no trades yet'
         )
-        lines.append(f'`{market["pair"]}` {price}. [Trade]({tome.link_url(market["path"])})')
+        lines.append(f'{label(*pair)} {price}. [Trade]({tome.link_url(market["path"])})')
     return tome_list_embed('📈 MARKETS', lines, listing['total'], more)
 
 def build_tome_bitcoin_embed(listing):
@@ -2430,12 +2491,13 @@ def build_tome_bitcoin_embed(listing):
     more = f'[See all on DeFi Tome]({tome.link_url(listing["path"])})'
     if not listing['offers']:
         return embed_message(title, f'Nothing is for sale for Bitcoin right now. {more}', PURPLE)
+    label = asset_labeler(offer['asset'] for offer in listing['offers'])
     lines = []
     for offer in listing['offers']:
         fewest, most = offer['min_quantity'], offer['max_quantity']
         amount = f'{fewest:,}' if fewest == most else f'{fewest:,} to {most:,}'
         line = (
-            f'`{offer["asset"]}` **{offer["price_sats"]:,} sats** each, {amount} at a time\n'
+            f'{label(offer["asset"])} **{offer["price_sats"]:,} sats** each, {amount} at a time\n'
             f'Sold by {escape_text(offer["seller"])}'
         )
         # One line, so a note cannot look like another offer.
@@ -2472,11 +2534,12 @@ def build_tome_news_embed(listing):
     more = f'[See all on DeFi Tome]({tome.link_url(listing["path"])})'
     if not listing['announcements']:
         return embed_message('📣 NEWS', f'No news about anything you own or follow. {more}', PURPLE)
+    label = asset_labeler(item['asset'] for item in listing['announcements'])
     lines = []
     for item in listing['announcements']:
         posted = int(datetime.fromisoformat(item['created_at']).timestamp())
         lines.append(
-            f'`{item["asset"]}` <t:{posted}:R>\n{format_announcement(item, 300)}\n'
+            f'{label(item["asset"])} <t:{posted}:R>\n{format_announcement(item, 300)}\n'
             f'[Open]({tome.link_url(item["path"])})'
         )
     return tome_list_embed('📣 NEWS', lines, listing['total'], more)
@@ -2484,13 +2547,14 @@ def build_tome_news_embed(listing):
 def build_announcement_embed(item):
     page = tome.link_url(item['path'])
     embed = embed_message(
-        f'📣 {item["asset"]}',
+        f'📣 {asset_labeler()(item["asset"], code=False)}',
         f'{format_announcement(item, 1500)}\n\n[Read it on DeFi Tome]({page})',
         GREEN,
     )
     embed.set_footer(text=(
         'From whoever controls this item. Nobody checked what it says. '
         'You follow it on DeFi Tome and can stop there.'
+        + full_name_note(item['asset']).replace('`', '')
     ))
     return embed
 
