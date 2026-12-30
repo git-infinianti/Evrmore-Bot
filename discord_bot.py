@@ -214,7 +214,7 @@ tome = TomeClient(
     key=os.environ.get('DEFITOME_BOT_KEY', ''),
     network=NETWORK,
 )
-# Channel for the weekly card game leaderboard. Empty means no weekly post.
+# Channel for the weekly arcade leaderboard. Empty means no weekly post.
 LEADERBOARD_CHANNEL_ID = int(
     os.environ.get('LEADERBOARD_CHANNEL_ID') or data.get('leaderboard-channel-id') or 0
 )
@@ -2474,8 +2474,8 @@ async def post_weekly_leaderboard():
     first_day = datetime.fromisoformat(board['starts_at'])
     embed = build_leaderboard_embed(
         board,
-        f'🏆 WINNERS OF THE WEEK FROM {first_day:%B} {first_day.day}',
-        f'[See the leaderboard on DeFi Tome]({tome.link_url(board["path"])})',
+        f'🕹️ ARCADE WINNERS OF THE WEEK FROM {first_day:%B} {first_day.day}',
+        f'[See the leaderboard in the DeFi Tome arcade]({tome.link_url(board["path"])})',
     )
     embed.set_footer(text='Players can hide their name on the Leaderboard page.')
     # Claim first: if the answer from Discord gets lost, a missing post is better than two.
@@ -2597,7 +2597,7 @@ async def news_slash(interaction: discord.Interaction):
     if listing is not None:
         await interaction.followup.send(embed=build_tome_news_embed(listing), ephemeral=True)
 
-@bot.tree.command(name='leaderboard', description='See who wins the most card games on DeFi Tome')
+@bot.tree.command(name='leaderboard', description='See who wins the most card games in the DeFi Tome arcade')
 @app_commands.describe(period='Which wins to count')
 @app_commands.choices(period=[
     app_commands.Choice(name='This week', value='week'),
@@ -2608,15 +2608,10 @@ async def leaderboard_slash(interaction: discord.Interaction, period: str = 'wee
     board = await tome_request(interaction, tome.leaderboard, period)
     if board is None:
         return
-    if board.get('network') == 'mainnet':
-        # The site closes the card games and their pages on the main network.
-        msg = 'The card games only run on the test network, and DeFi Tome is on Mainnet now.'
-        await interaction.followup.send(embed=embed_message('🏆 LEADERBOARD', msg, PURPLE), ephemeral=True)
-        return
     title = {'week': 'THIS WEEK', 'last_week': 'LAST WEEK', 'all': 'ALL TIME'}[period]
-    more = f'[See more on DeFi Tome]({tome.link_url(board["path"])})'
+    more = f'[See more in the DeFi Tome arcade]({tome.link_url(board["path"])})'
     await interaction.followup.send(
-        embed=build_leaderboard_embed(board, f'🏆 LEADERBOARD, {title}', more), ephemeral=True,
+        embed=build_leaderboard_embed(board, f'🕹️ ARCADE LEADERBOARD, {title}', more), ephemeral=True,
     )
 
 @bot.tree.command(name='info', description='Learn about the bot')
@@ -2642,7 +2637,7 @@ async def info_slash(interaction: discord.Interaction):
         `/markets` - See DeFi Tome markets
         `/bitcoin` - See what you can buy with Bitcoin on DeFi Tome
         `/news` - See news from the creators of what you own
-        `/leaderboard` - See who wins the most card games on DeFi Tome
+        `/leaderboard` - See who wins the most card games in the DeFi Tome arcade
         
         *USE ME AT YOUR OWN RISK*
     """

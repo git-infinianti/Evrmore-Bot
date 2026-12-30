@@ -73,7 +73,7 @@ cp example-configuration.json configuration.json
 | `user` | Evrmore RPC username |
 | `port` | Evrmore RPC port (default `8819`) |
 | `defitome-url` | Address of your DeFi Tome site; empty switches the companion commands off |
-| `leaderboard-channel-id` | Channel for a weekly post of last week's card game winners on DeFi Tome; leave it out for no post |
+| `leaderboard-channel-id` | Channel for a weekly post of last week's card game winners in the DeFi Tome arcade; leave it out for no post |
 | `log` | Log file path (e.g. `"evr.log"`) |
 | `tx-fee` | Transaction fee in $EVR (default `0.01`) |
 | `permissions-integer` | Discord permissions integer |
@@ -98,7 +98,7 @@ PASSWORD=your_evrmore_rpc_password
 
 Members then open **Settings > Discord Companion** on DeFi Tome, get a code, and run `/link` in Discord. If either value is missing, the DeFi Tome commands say the link is off and the rest of the bot works as usual.
 
-To post last week's card game winners every Monday, set `leaderboard-channel-id` in `configuration.json`, or `LEADERBOARD_CHANNEL_ID` in `.env`, to a channel the bot can write in. Weeks end on Sunday at midnight UTC. Weeks without a winner are skipped, and players who hid their name on DeFi Tome are left out. The bot remembers posted weeks in `wallet.db`.
+To post last week's card game winners in the arcade every Monday, set `leaderboard-channel-id` in `configuration.json`, or `LEADERBOARD_CHANNEL_ID` in `.env`, to a channel the bot can write in. Weeks end on Sunday at midnight UTC. Weeks without a winner are skipped, and players who hid their name on DeFi Tome are left out. The bot remembers posted weeks in `wallet.db`.
 
 Set `DEFITOME_API_URL` in `.env` if the bot reaches DeFi Tome at another address than people do.
 
@@ -185,7 +185,7 @@ The installer auto-detects your OS (Ubuntu/Debian, Arch, SteamOS) and:
 | `/markets` | See markets and last prices |
 | `/bitcoin` | See what you can buy with Bitcoin, with a link to each item's page |
 | `/news` | See news from the creators of what you own or follow |
-| `/leaderboard` | See who wins the most card games, which run on the test network only |
+| `/leaderboard` | See who wins the most card games in the arcade |
 
 The bot also sends a direct message when an item someone follows on DeFi Tome has news. It checks every two minutes. People choose what to follow on the site.
 
