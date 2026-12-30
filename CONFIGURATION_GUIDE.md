@@ -178,7 +178,7 @@ This eliminates reliance on node wallet management and provides full control ove
 - Check `"network"` setting in configuration.json
 - Testnet: `"network": "testnet"`
 - Mainnet: `"network": "mainnet"`
-- Existing wallets will need new addresses if network is changed
+- Each person has one address per network. After a change the bot shows the address for the new network, and the old address comes back when you change back. Coins do not move between networks.
 
 ### Database Issues
 - Delete `wallet.db` to reset all wallets (users will get new entropy)

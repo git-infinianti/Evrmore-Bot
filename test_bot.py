@@ -52,13 +52,14 @@ try:
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS address_cache (
             user_id TEXT,
+            network TEXT NOT NULL,
             account INTEGER DEFAULT 0,
             addr_index INTEGER DEFAULT 0,
             is_change INTEGER DEFAULT 0,
             address TEXT NOT NULL,
             wif TEXT NOT NULL,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (user_id, account, addr_index, is_change)
+            PRIMARY KEY (user_id, network, account, addr_index, is_change)
         )
     ''')
     

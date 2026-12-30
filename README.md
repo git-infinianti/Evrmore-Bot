@@ -94,7 +94,7 @@ PASSWORD=your_evrmore_rpc_password
 
 1. Pick one random key and set it as `COMPANION_BOT_KEY` in DeFi Tome's `.env` and as `DEFITOME_BOT_KEY` in the bot's `.env`.
 2. Set `defitome-url` in `configuration.json` to the address people use to open DeFi Tome, for example `https://tome.example.com`. Use HTTPS unless both run on the same machine.
-3. Restart both. The bot asks DeFi Tome for the same network it runs on (`network` in `configuration.json`).
+3. Restart both. The bot asks DeFi Tome for the same network it runs on (`network` in `configuration.json`). An admin of the site chooses its network for everyone, and the bot does not follow by itself: after a switch, change `network` and `RPC_URL` to the same network and restart the bot. Until then the DeFi Tome commands say that the networks differ, and announcements wait.
 
 Members then open **Settings > Discord Companion** on DeFi Tome, get a code, and run `/link` in Discord. If either value is missing, the DeFi Tome commands say the link is off and the rest of the bot works as usual.
 
@@ -121,7 +121,8 @@ Use the RPC port (8819 on mainnet, 18819 on testnet), not the peer port (8820 or
 `network` in `configuration.json` to the same network. The node needs `addressindex=1`.
 
 When the bot starts, it prints one line that says whether the node answers. If it does not, the line
-says what to fix. Later failures go to the log file (`evr.log`) with the HTTP status and the reason.
+says what to fix. With DeFi Tome connected, a second line says whether the site answers and is on the
+same network. Later failures go to the log file (`evr.log`) with the HTTP status and the reason.
 
 ### Run it with DeFi Tome
 
@@ -188,7 +189,7 @@ The installer auto-detects your OS (Ubuntu/Debian, Arch, SteamOS) and:
 
 The bot also sends a direct message when an item someone follows on DeFi Tome has news. It checks every two minutes. People choose what to follow on the site.
 
-`/bitcoin` lists items sold for Bitcoin over the Lightning Network, a fast way to pay with Bitcoin. To buy one, open its page and scan the code there with a Lightning wallet. The bot never pays or holds anything. These sales run on the test network only, so pay with test bitcoin. An older DeFi Tome site has to be updated before the command works.
+`/bitcoin` lists items sold for Bitcoin over the Lightning Network, a fast way to pay with Bitcoin. To buy one, open its page and scan the code there with a Lightning wallet. The bot never pays or holds anything. On the main network this is real bitcoin, and on the test network it is test bitcoin. An older DeFi Tome site has to be updated before the command works.
 
 The bot can only read from DeFi Tome. Accepting a swap or spending from a DeFi Tome wallet always happens on the site.
 

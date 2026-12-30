@@ -100,9 +100,63 @@ async def acknowledge_interaction(interaction):
 # DATABASE INITIALIZATION
 # ============================================================================
 
+ADDRESS_CACHE_TABLE = '''
+    CREATE TABLE IF NOT EXISTS address_cache (
+        user_id TEXT,
+        network TEXT NOT NULL,
+        account INTEGER DEFAULT 0,
+        addr_index INTEGER DEFAULT 0,
+        is_change INTEGER DEFAULT 0,
+        address TEXT NOT NULL,
+        wif TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (user_id, network, account, addr_index, is_change)
+    )
+'''
+
+def address_network(address):
+    """The network an address belongs to, from its prefix."""
+    try:
+        prefix = b58decode_check(address)[0]
+    except (ValueError, IndexError):
+        return 'unknown'
+    return {0x21: 'mainnet', 0x6f: 'testnet'}.get(prefix, 'unknown')
+
+def add_network_to_address_cache(conn):
+    """Older databases do not say which network a cached address is for. Keeps every row, or changes nothing."""
+    def is_old():
+        columns = [row[1] for row in conn.execute('PRAGMA table_info(address_cache)')]
+        return bool(columns) and 'network' not in columns
+
+    if not is_old():
+        return
+    # The lock keeps a second bot from migrating at the same time, so look again once it is held.
+    conn.execute('BEGIN IMMEDIATE')
+    with conn:
+        if not is_old():
+            return
+        conn.create_function('address_network', 1, address_network)
+        conn.execute('ALTER TABLE address_cache RENAME TO address_cache_old')
+        conn.execute(ADDRESS_CACHE_TABLE)
+        conn.execute('''
+            INSERT INTO address_cache
+                (user_id, network, account, addr_index, is_change, address, wif, created_at)
+            SELECT user_id, address_network(address), account, addr_index, is_change, address, wif, created_at
+            FROM address_cache_old
+        ''')
+        before, after = (
+            conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
+            for table in ('address_cache_old', 'address_cache')
+        )
+        if before != after:
+            raise RuntimeError(f'Only {after} of {before} cached addresses could be moved, so nothing was changed')
+        conn.execute('DROP TABLE address_cache_old')
+    logger.info(f'Added the network to {after} cached addresses')
+
 def init_wallet_db():
     """Initialize SQLite database for HD wallet entropy storage"""
     conn = sqlite3.connect('wallet.db')
+    add_network_to_address_cache(conn)
     cursor = conn.cursor()
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS user_wallets (
@@ -112,18 +166,7 @@ def init_wallet_db():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     ''')
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS address_cache (
-            user_id TEXT,
-            account INTEGER DEFAULT 0,
-            addr_index INTEGER DEFAULT 0,
-            is_change INTEGER DEFAULT 0,
-            address TEXT NOT NULL,
-            wif TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (user_id, account, addr_index, is_change)
-        )
-    ''')
+    cursor.execute(ADDRESS_CACHE_TABLE)
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS leaderboard_posts (
             channel_id TEXT,
@@ -233,73 +276,45 @@ class HDWalletManager:
         )
         return self._get_hd_wallet().from_derivation(derivation)
     
-    def get_address(self, account=0, index=0):
-        """Get receive address, using cache if available"""
+    def _receive_key(self, account, index):
+        """Return (address, wif) on the configured network. Derived from the entropy the first time."""
         conn = sqlite3.connect('wallet.db')
-        cursor = conn.cursor()
-        
-        cursor.execute(
-            'SELECT address, wif FROM address_cache WHERE user_id=? AND account=? AND addr_index=? AND is_change=0',
-            (self.user_id, account, index)
-        )
-        row = cursor.fetchone()
-        
-        if row:
+        try:
+            row = conn.execute(
+                'SELECT address, wif FROM address_cache '
+                'WHERE user_id=? AND network=? AND account=? AND addr_index=? AND is_change=0',
+                (self.user_id, NETWORK, account, index)
+            ).fetchone()
+            if row:
+                return row
+            derived = self._derive_address(account, index, is_change=False)
+            row = (derived.address(), derived.wif())
+            with conn:
+                conn.execute(
+                    'INSERT OR IGNORE INTO address_cache '
+                    '(user_id, network, account, addr_index, is_change, address, wif) VALUES (?, ?, ?, ?, 0, ?, ?)',
+                    (self.user_id, NETWORK, account, index, *row)
+                )
+            return row
+        finally:
             conn.close()
-            return row[0]
-        
-        # Derive and cache
-        derived = self._derive_address(account, index, is_change=False)
-        address = derived.address()
-        wif = derived.wif()
-        
-        cursor.execute(
-            'INSERT OR REPLACE INTO address_cache (user_id, account, addr_index, is_change, address, wif) VALUES (?, ?, ?, ?, ?, ?)',
-            (self.user_id, account, index, 0, address, wif)
-        )
-        conn.commit()
-        conn.close()
-        
-        return address
-    
+
+    def get_address(self, account=0, index=0):
+        """Get receive address on the configured network"""
+        return self._receive_key(account, index)[0]
+
     def get_wif(self, account=0, index=0):
-        """Get WIF for signing, using cache if available"""
-        conn = sqlite3.connect('wallet.db')
-        cursor = conn.cursor()
-        
-        cursor.execute(
-            'SELECT wif FROM address_cache WHERE user_id=? AND account=? AND addr_index=? AND is_change=0',
-            (self.user_id, account, index)
-        )
-        row = cursor.fetchone()
-        conn.close()
-        
-        if row:
-            return row[0]
-        
-        # Derive and cache
-        derived = self._derive_address(account, index, is_change=False)
-        wif = derived.wif()
-        
-        # Cache it
-        conn = sqlite3.connect('wallet.db')
-        cursor = conn.cursor()
-        cursor.execute(
-            'INSERT OR REPLACE INTO address_cache (user_id, account, addr_index, is_change, address, wif) VALUES (?, ?, ?, ?, ?, ?)',
-            (self.user_id, account, index, 0, derived.address(), wif)
-        )
-        conn.commit()
-        conn.close()
-        
-        return wif
-    
+        """Get WIF for signing on the configured network"""
+        return self._receive_key(account, index)[1]
+
     def get_all_addresses(self, account=0, max_index=50):
         """Get all cached addresses for a user"""
         conn = sqlite3.connect('wallet.db')
         cursor = conn.cursor()
         cursor.execute(
-            'SELECT address FROM address_cache WHERE user_id=? AND account=? AND is_change=0 ORDER BY addr_index',
-            (self.user_id, account)
+            'SELECT address FROM address_cache '
+            'WHERE user_id=? AND network=? AND account=? AND is_change=0 ORDER BY addr_index',
+            (self.user_id, NETWORK, account)
         )
         addresses = [row[0] for row in cursor.fetchall()]
         conn.close()
@@ -310,8 +325,9 @@ class HDWalletManager:
         conn = sqlite3.connect('wallet.db')
         cursor = conn.cursor()
         cursor.execute(
-            'SELECT wif FROM address_cache WHERE user_id=? AND account=? AND is_change=0 ORDER BY addr_index',
-            (self.user_id, account)
+            'SELECT wif FROM address_cache '
+            'WHERE user_id=? AND network=? AND account=? AND is_change=0 ORDER BY addr_index',
+            (self.user_id, NETWORK, account)
         )
         wifs = [row[0] for row in cursor.fetchall()]
         conn.close()
@@ -2169,6 +2185,10 @@ TOME_ERRORS = {
     'not_supported': 'This DeFi Tome site does not have this yet. Its owner has to update the site first.',
 }
 
+def tome_networks():
+    """The network DeFi Tome is on and the one this bot is set to, when they differ."""
+    return ('Testnet', 'Mainnet') if NETWORK == 'mainnet' else ('Mainnet', 'Testnet')
+
 def tome_error_embed(error):
     if error.code == 'not_linked':
         msg = (
@@ -2177,6 +2197,18 @@ def tome_error_embed(error):
             '2. Come back and run `/link` with it.'
         )
         return embed_message('🔗 LINK YOUR ACCOUNT', msg, PURPLE)
+    if error.code == 'other_network':
+        site, own = tome_networks()
+        about = {'Mainnet': 'where coins are real', 'Testnet': 'where coins are free and only for testing'}
+        msg = (
+            f'DeFi Tome is on **{site}** now, {about[site]}. '
+            f'This bot is still set to **{own}**, {about[own]}. '
+            'They can only work together on the same network.\n\n'
+            'You did nothing wrong, and your coins are not affected. '
+            f'Whoever runs this bot has to change its network setting and its Evrmore node to {site}, '
+            'then restart it.'
+        )
+        return embed_message('🔀 DIFFERENT NETWORKS', msg, PURPLE)
     msg = TOME_ERRORS.get(error.code, 'DeFi Tome is not answering right now. Try again in a moment.')
     return embed_message('⚠️ DEFI TOME', msg, RED)
 
@@ -2190,6 +2222,32 @@ async def tome_request(interaction, method, *args):
         logger.warning(f'DeFi Tome request failed ({exc.code}): {exc}')
         await interaction.followup.send(embed=tome_error_embed(exc), ephemeral=True)
         return None
+
+tome_on_other_network = False
+
+def tome_network_report():
+    site, own = tome_networks()
+    return (
+        f'DeFi Tome is on {site}, but this bot is set to {own}. Set network in configuration.json '
+        f'to {site.lower()}, point RPC_URL at a {site} node, and restart the bot.'
+    )
+
+async def poll_tome(method, *args):
+    """Call DeFi Tome in the background. Returns None while it is on the other network, logged once."""
+    global tome_on_other_network
+    try:
+        answer = await asyncio.to_thread(method, *args)
+    except TomeError as exc:
+        if exc.code != 'other_network':
+            raise
+        if not tome_on_other_network:
+            tome_on_other_network = True
+            logger.warning(tome_network_report())
+        return None
+    if tome_on_other_network:
+        tome_on_other_network = False
+        logger.info('DeFi Tome is on the same network as this bot again.')
+    return answer
 
 def build_tome_account_embed(account):
     network = account['network'].capitalize()
@@ -2261,9 +2319,6 @@ def build_tome_markets_embed(listing):
 def build_tome_bitcoin_embed(listing):
     title = '⚡ FOR SALE FOR BITCOIN'
     more = f'[See all on DeFi Tome]({tome.link_url(listing["path"])})'
-    if listing['network'] != 'testnet':
-        msg = f'Buying with Bitcoin only works on the test network for now. {more}'
-        return embed_message(title, msg, PURPLE)
     if not listing['offers']:
         return embed_message(title, f'Nothing is for sale for Bitcoin right now. {more}', PURPLE)
     lines = []
@@ -2280,9 +2335,13 @@ def build_tome_bitcoin_embed(listing):
             line += f'\nNote from the seller: {escape_text(note)}'
         lines.append(f'{line}\n[Open to buy]({tome.link_url(offer["path"])})')
     embed = tome_list_embed(title, lines, listing['total'], more)
+    kind = (
+        'This is real bitcoin, and a payment cannot be undone. ' if listing['network'] == 'mainnet'
+        else 'This is a test network: use test bitcoin, never real bitcoin. '
+    )
     embed.set_footer(text=(
         'Open an offer and scan the code there with a Bitcoin Lightning wallet to pay. '
-        'Sats are tiny parts of a bitcoin. This is a test network: use test bitcoin, never real bitcoin. '
+        f'Sats are tiny parts of a bitcoin. {kind}'
         'Sellers write their own notes, so only pay on the DeFi Tome page.'
     ))
     return embed
@@ -2328,9 +2387,11 @@ def build_announcement_embed(item):
 
 async def deliver_announcements():
     """Send waiting announcements to the people who follow them on DeFi Tome."""
-    waiting = (await asyncio.to_thread(tome.deliveries))['deliveries']
+    waiting = await poll_tome(tome.deliveries)
+    if waiting is None:
+        return
     postponed = set()
-    for delivery in waiting:
+    for delivery in waiting['deliveries']:
         user_id, item = delivery['discord_user_id'], delivery['announcement']
         # Keep the order: a person's next message waits until the failed one got through.
         if user_id in postponed:
@@ -2405,8 +2466,8 @@ def release_leaderboard_week(channel_id, week):
 
 async def post_weekly_leaderboard():
     """Post last week's winners to the configured channel, once."""
-    board = await asyncio.to_thread(tome.leaderboard, 'last_week')
-    if not board['dealer'] and not board['holdem']:
+    board = await poll_tome(tome.leaderboard, 'last_week')
+    if board is None or not board['dealer'] and not board['holdem']:
         return
     channel = bot.get_channel(LEADERBOARD_CHANNEL_ID) or await bot.fetch_channel(LEADERBOARD_CHANNEL_ID)
     week = board['starts_at'][:10]
@@ -2590,6 +2651,19 @@ def check_node():
     except (NodeError, RpcError) as exc:
         return False, f'Evrmore node problem: {exc}'
 
+async def check_tome():
+    """Say at startup whether DeFi Tome answers and is on the network of this bot."""
+    try:
+        if await poll_tome(tome.markets) is None:
+            return f'DeFi Tome problem: {tome_network_report()}'
+    except TomeError as exc:
+        report = f'DeFi Tome problem ({exc.code}): {exc}'
+        logger.error(report)
+        return report
+    report = f'DeFi Tome OK: {tome.url} is on the same network as this bot ({NETWORK})'
+    logger.info(report)
+    return report
+
 node_checked = False
 
 @bot.event
@@ -2600,6 +2674,8 @@ async def on_ready():
         ok, report = await asyncio.to_thread(check_node)
         logger.log(logging.INFO if ok else logging.ERROR, report)
         print(report)
+        if tome.enabled:
+            print(await check_tome())
     # on_ready runs again after a reconnect.
     if tome.enabled and not announcement_loop.is_running():
         announcement_loop.start()
