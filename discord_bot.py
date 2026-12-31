@@ -2470,7 +2470,7 @@ def build_tome_offers_embed(listing):
     offers = listing['offers']
     more = f'[See all on DeFi Tome]({tome.link_url(listing["path"])})'
     if not offers:
-        return embed_message('🤝 SWAPS', f'Nothing up for swap right now. {more}', PURPLE)
+        return embed_message('🤝 SWAPS', f'Nothing up for swap right now. `/bitcoin` shows what is for sale for bitcoin. {more}', PURPLE)
     label = asset_labeler(offer[side] for offer in offers for side in ('offer_token', 'request_token'))
     lines = []
     for offer in offers:
@@ -2480,7 +2480,8 @@ def build_tome_offers_embed(listing):
         lines.append(
             f'**{offer["offer_amount"]}** {label(offer["offer_token"])} for '
             f'**{offer["request_amount"]}** {label(offer["request_token"])}\n'
-            f'{ends}. [View swap]({tome.link_url(offer["path"])})'
+            f'{ends}. {"This one is yours. [Your offers]" if offer.get("is_own") else "[View swap]"}'
+            f'({tome.link_url(offer["path"])})'
         )
     return tome_list_embed('🤝 SWAPS', lines, listing['total'], more)
 
@@ -2886,6 +2887,34 @@ async def register_role_facts():
     except (discord.HTTPException, aiohttp.ClientError) as exc:
         logger.warning(f'Discord did not take the facts for linked roles: {exc}')
 
+commands_registered = False
+
+async def register_commands():
+    """Tell Discord which commands exist, once for all servers.
+
+    Older versions also registered them for each server. Discord keeps both and shows each command twice, so what is
+    left of that is removed.
+    """
+    global commands_registered
+    if commands_registered:
+        return
+    try:
+        await bot.tree.sync()
+    except (discord.HTTPException, aiohttp.ClientError) as exc:
+        # The copies in the servers may be all that works now, so they stay until the next try.
+        logger.error(f'Discord did not take the commands: {exc}')
+        return
+    commands_registered = True
+    for guild in bot.guilds:
+        try:
+            if await bot.tree.fetch_commands(guild=guild):
+                # Nothing is registered for single servers here, so this sends an empty list.
+                await bot.tree.sync(guild=guild)
+                logger.info(f'Removed the second copy of every command from server {guild.id}.')
+        except (discord.HTTPException, aiohttp.ClientError) as exc:
+            commands_registered = False
+            logger.warning(f'Could not remove the second copy of the commands from server {guild.id}: {exc}')
+
 node_checked = False
 
 @bot.event
@@ -2906,11 +2935,7 @@ async def on_ready():
         announcement_loop.start()
     if tome.enabled and LEADERBOARD_CHANNEL_ID and not leaderboard_loop.is_running():
         leaderboard_loop.start()
-    # Global sync can take time to propagate. Also sync per-guild for immediate updates.
-    await bot.tree.sync()
-    for guild in bot.guilds:
-        bot.tree.copy_global_to(guild=guild)
-        await bot.tree.sync(guild=guild)
+    await register_commands()
     print('Bot is ready for use!')
 
 @bot.event
