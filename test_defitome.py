@@ -234,6 +234,15 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Stays until it is taken down. [View swap]', description)
         self.assertIn('Ends <t:1798761600:R>. [View swap]', description)
 
+    async def test_your_own_swap_says_so(self):
+        offer = {
+            'offer_token': 'ART#One', 'offer_amount': '1', 'request_token': 'EVR', 'request_amount': '2',
+            'expires_at': None, 'is_own': True, 'path': '/mine/',
+        }
+        self.tome.offers.return_value = {'offers': [offer], 'total': 1, 'path': '/all/'}
+        await discord_bot.swaps_slash.callback(self.interaction)
+        self.assertIn('This one is yours. [Your offers](https://tome.example/mine/)', self.sent()['embed'].description)
+
     async def test_markets_and_empty_lists(self):
         self.tome.markets.return_value = {'total': 1, 'path': '/m/', 'markets': [
             {'pair': 'GOLD/EVR', 'quote_token': 'EVR', 'last_price': None, 'path': '/m/gold-evr/'},
